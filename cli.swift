@@ -159,8 +159,8 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         var activeCount = 0, deletedCount = 0, keepVal = Keep.days30.rawValue
         if exists {
             let s = openCliStore(dataDir)
-            activeCount = s.entries(deleted: false).count
-            deletedCount = s.entries(deleted: true).count
+            activeCount = s.count(deleted: false)
+            deletedCount = s.count(deleted: true)
             keepVal = s.keep.rawValue
         }
         if json {
@@ -222,14 +222,11 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
             default: cliFail(usage)
             }
         }
-        let needle = query.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-            .replacingOccurrences(of: "ё", with: "е")
         let s = openCliStore(dataDir)
+        let hit = s.search(query, deleted: false)
         let matches = s.entries(deleted: false).filter { e in
             if !includeConcealed && e.concealed { return false }
-            let hay = e.searchable(e.title).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-                .replacingOccurrences(of: "ё", with: "е")
-            return hay.contains(needle)
+            return hit.contains(e.id)
         }
         let slice = Array(matches.prefix(limit))
         if json { cliJSON(slice.map { entryDict($0, dir: dataDir) }) }
@@ -280,7 +277,7 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
             sel.append((e, s.reps(id)))
         }
         if plain {
-            let text = Copia.plainText(sel.map(\.0))
+            let text = Copia.plainText(sel.map(\.0), store: s)
             Copia.writePlain(text, concealed: sel.contains { $0.0.concealed })
         } else {
             Copia.write(sel, store: s)

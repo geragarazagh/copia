@@ -59,7 +59,7 @@ func inPane(_ e: Entry, _ p: Pane) -> Bool {
     }
     switch p {
     case .all, .deleted: return true
-    case .text: return e.kind == .text || (e.kind == .other && !e.text.isEmpty)
+    case .text: return e.kind == .text || (e.kind == .other && e.hasText)
     case .links: return e.kind == .link
     case .images: return e.kind == .image || files(.image)
     case .video: return files(.movie)
@@ -143,8 +143,14 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     /// The selection in the order it was picked (the paste order), as the panel's badges show it.
     private(set) var order: [Int64] = []
     var query = ""
-    private var foldCache: [Int64: (digest: String, f: ContiguousArray<UInt8>)] = [:]   // as the panel's
     var pasteboard = NSPasteboard.general
+    private(set) var contentMin: CGFloat = IconsView.width(columns: 5, iconSize: 64)
+    private(set) var minHeight: CGFloat = 52 + SettingsView.columnHeight
+    private var perSidebar: CGFloat = 0
+    private var measuredBar: [NSToolbarItem.Identifier] = []
+    private var repairing = false
+    private var remeasuring = false
+    private lazy var sizer = BrowserSizer(owner: self)
 
     var pane: Pane { didSet { store.setSetting("browser.pane", pane.rawValue) } }
     var mode: ViewMode { didSet { store.setSetting("browser.mode", String(mode.rawValue)) } }
@@ -218,38 +224,33 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     }
 
     private func makeWindow() -> BrowserWindow {
-        let (defaultSize, minSize) = windowSizes()
+        let screen = trialScreen() ?? NSScreen.main
+        let v = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let (defaultSize, minSize) = Self.windowSizing(visibleFrame: v, measuredContentMin: Self.toolbarMinimum, barHeight: 52)
         let w = BrowserWindow(contentRect: NSRect(origin: .zero, size: defaultSize),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         w.owner = self
         w.delegate = self
         w.isReleasedWhenClosed = false
+        w.isRestorable = false
+        w.tabbingMode = .disallowed
+        w.minSize = minSize
         w.contentMinSize = minSize
         w.titlebarSeparatorStyle = .automatic
         w.toolbarStyle = .unified
         let sideItem = NSSplitViewItem(sidebarWithViewController: sidebar)
-        sideItem.minimumThickness = 200
-        sideItem.maximumThickness = 320
+        sideItem.minimumThickness = Self.sidebarMin
+        sideItem.maximumThickness = Self.sidebarMax
         sideItem.canCollapse = true
+        sideItem.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
         let mainItem = NSSplitViewItem(viewController: content)
+        mainItem.minimumThickness = max(200, contentMin - split.splitView.dividerThickness)
         mainItem.titlebarSeparatorStyle = .automatic
         split.addSplitViewItem(sideItem)
         split.addSplitViewItem(mainItem)
         split.splitView.dividerStyle = .thin
         w.contentViewController = split
-        if let f = store.setting("browser.frame") {
-            // A size saved before the minimum grew (Settings whole since 2026-11-16) comes back no smaller than it.
-            var r = NSRectFromString(f)
-            let least = w.frameRect(forContentRect: NSRect(origin: .zero, size: minSize)).size
-            if r.height < least.height { r.origin.y -= least.height - r.height; r.size.height = least.height }
-            r.size.width = max(r.width, least.width)
-            w.setFrame(r, display: false)
-        }
-        else { w.setContentSize(defaultSize); w.center() }
-        // Wide enough for the longest row in every language («Недавно удаленные»).
-        split.splitView.setPosition(CGFloat(store.setting("browser.sidebar").flatMap(Double.init) ?? Double(Self.sidebarWidth)), ofDividerAt: 0)
-        if store.setting("browser.sidebarHidden") == "1" { sideItem.isCollapsed = true }
         let tb = NSToolbar(identifier: "browser")
         tb.delegate = self
         tb.allowsUserCustomization = true
@@ -261,37 +262,119 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         }
         w.toolbar = tb
         toolbar = tb
-        // A toolbar saved by 0.4 without them gets them back (they can't be taken out any more).
-        for id in [NSToolbarItem.Identifier.view, .sortBy] where !tb.items.contains(where: { $0.itemIdentifier == id }) {
-            let after = id == .sortBy ? (tb.items.firstIndex { $0.itemIdentifier == .view }.map { $0 + 1 }) : nil
-            tb.insertItem(withItemIdentifier: id, at: after ?? min(2, tb.items.count))
-        }
         window = w
+        repairBar()
+        applyMinimum()
+        let activeScreen = screen ?? w.screen ?? NSScreen.main
+        let vis = activeScreen?.visibleFrame ?? v
+        let (defSize, curMin) = Self.windowSizing(visibleFrame: vis, measuredContentMin: contentMin, barHeight: max(38, w.frame.height - w.contentLayoutRect.height))
+        if let f = store.setting("browser.frame") {
+            let r = NSRectFromString(f)
+            if r.width > 0 && r.height > 0 {
+                w.setFrame(r, display: false)
+                fitOnScreen()
+            } else {
+                w.setFrame(Self.firstFrame(visibleFrame: vis, defaultSize: defSize, minimum: curMin), display: false)
+            }
+        } else {
+            w.setFrame(Self.firstFrame(visibleFrame: vis, defaultSize: defSize, minimum: curMin), display: false)
+        }
+        // Wide enough for the longest row («Recently Deleted»).
+        let savedSide = CGFloat(store.setting("browser.sidebar").flatMap(Double.init) ?? Double(Self.sidebarWidth))
+        split.splitView.setPosition(min(max(savedSide, Self.sidebarMin), sideItem.maximumThickness), ofDividerAt: 0)
+        if store.setting("browser.sidebarHidden") == "1" { sideItem.isCollapsed = true }
+        fitSidebar()
         return w
     }
 
-    /// The window's first size and its smallest, computed from what it shows rather than picked (his review of 0.4:
-    /// 0.4 opened at 1100 × 680 with a fixed 620 × 380 minimum; HIG, Windows: «choose an initial size that minimizes
-    /// empty areas», and a minimum where nothing overlaps). Default: the sidebar and five columns of icons, three rows
-    /// under a day's title (his pick of 0.5's variants, ~19:05). Smallest: five columns too, two rows (his recording
-    /// 2026-11-15 10:33: at three or four the toolbar's search shrank to a button; 0.5-0.7 allowed three), and never
-    /// shorter than Settings.
-    func windowSizes() -> (NSSize, NSSize) {
-        let n = 5
-        let side = Self.sidebarWidth + 1
-        let rowH = IconItem.size(side: iconSize).height, lines: CGFloat = 12
-        let chrome: CGFloat = 52 + ContentController.statusH + 34 + 8 + 16   // toolbar, status bar, a day's title, insets
-        let def = NSSize(width: side + IconsView.width(columns: n, iconSize: iconSize), height: chrome + 3 * rowH + 2 * lines)
-        // At least Settings whole under the toolbar (his recording 2026-11-15 ~17:00: at the smallest window Settings
-        // showed a scroll bar and was cut; dev/rules.md, section 3: the minimum fits the tallest ordinary pane).
-        let min = NSSize(width: side + max(IconsView.width(columns: n, iconSize: iconSize), Self.toolbarMinimum),
-                         height: max(chrome + 2 * rowH + lines, 52 + SettingsView.columnHeight))
-        return (def, min)
-    }
+    static let sidebarMin: CGFloat = 200
     static let sidebarWidth: CGFloat = 230
-    /// What the toolbar needs beside the sidebar: the longest pane title with its subtitle, the view switch, Sort By,
-    /// Share and the search as its button (measured in the agents' session on 27.2 in ru, the longest of the three).
+    static let sidebarMax: CGFloat = 320
+    /// Fallback toolbar content minimum before BrowserSizer measures the real toolbar.
     static let toolbarMinimum: CGFloat = 470
+
+    /// The window's first size and its smallest, derived from content, measured toolbar needs, and the screen's visible
+    /// frame (dev/rules.md, section 3: works for every screen — 13" Air, 14", 16", 1024×768 — never hardcoded to one Mac).
+    static func windowSizing(visibleFrame v: NSRect, measuredContentMin: CGFloat, barHeight: CGFloat) -> (defaultSize: NSSize, minSize: NSSize) {
+        let baseGrid = IconsView.width(columns: 5, iconSize: 64)
+        let rowH = IconItem.size(side: 64).height, lines: CGFloat = 12
+        let chrome = barHeight + ContentController.statusH + 34 + 8 + 16   // toolbar, status bar, day title, insets
+        let idealContentMin = max(baseGrid, measuredContentMin)
+        let maxContentForScreen = max(200, (v.width - sidebarMin).rounded(.down))
+        let clampedContentMin = max(200, min(idealContentMin, maxContentForScreen))
+        let minW = min(v.width.rounded(.down), sidebarMin + clampedContentMin)
+        let idealMinH = max(chrome + 2 * rowH + lines, barHeight + SettingsView.columnHeight)
+        let minH = max(240, min(idealMinH, v.height.rounded(.down)))
+        let idealDefW = sidebarWidth + 1 + baseGrid
+        let idealDefH = max(chrome + 3 * rowH + 2 * lines, idealMinH)
+        let margin: CGFloat = 8
+        let defW = max(minW, min(idealDefW, max(minW, (v.width - 2 * margin).rounded(.down))))
+        let defH = max(minH, min(idealDefH, max(minH, (v.height - 2 * margin).rounded(.down))))
+        return (NSSize(width: defW, height: defH), NSSize(width: minW, height: minH))
+    }
+
+    /// First-open frame: default size clamped to visibleFrame less an 8 pt margin, never below minimum, centred
+    /// horizontally and a third of the way down (as NSWindow.center() and Merum's firstFrame).
+    static func firstFrame(visibleFrame v: NSRect, defaultSize: NSSize, minimum: NSSize) -> NSRect {
+        let margin: CGFloat = 8
+        let w = max(minimum.width, min(defaultSize.width, max(minimum.width, v.width - 2 * margin)))
+        let h = max(minimum.height, min(defaultSize.height, max(minimum.height, v.height - 2 * margin)))
+        let x = (v.midX - w / 2).rounded()
+        let y = (v.minY + (v.height - h) * 2 / 3).rounded()
+        let cx = min(max(x, v.minX), max(v.maxX - w, v.minX))
+        let cy = min(max(y, v.minY), max(v.maxY - h, v.minY))
+        return NSRect(x: cx, y: cy, width: w, height: h)
+    }
+
+    /// Maximum sidebar width that still leaves room for `contentMin` (and `perSidebar` toolbar allowance).
+    static func maxSidebarWidth(windowWidth: CGFloat, contentMin: CGFloat, perSidebar: CGFloat) -> CGFloat {
+        func fits(_ side: CGFloat) -> Bool { side + contentMin + (perSidebar * (side - sidebarMin)).rounded(.up) <= windowWidth }
+        var most = min(sidebarMax, ((windowWidth - contentMin + perSidebar * sidebarMin) / (1 + perSidebar)).rounded(.down))
+        while most > sidebarMin && !fits(most) { most -= 1 }
+        return max(sidebarMin, most)
+    }
+
+    /// Measures the real toolbar off-screen and applies the resulting minimum clamped to the current screen.
+    /// Waits while Customize Toolbar… is open so the window does not jump under a drag.
+    func applyMinimum(sheetClosed: Bool = false) {
+        guard let w = window else { return }
+        defer { fitSidebar() }
+        let need = sizer.measure()
+        measuredBar = w.toolbar?.items.map(\.itemIdentifier) ?? []
+        let v = (w.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let (_, minSize) = Self.windowSizing(visibleFrame: v, measuredContentMin: need.content, barHeight: need.barHeight)
+        if !sheetClosed, w.toolbar?.customizationPaletteIsRunning == true,
+           minSize.width > w.frame.width + 0.5 || minSize.height > w.frame.height + 0.5 {
+            return   // windowDidEndSheet applies it
+        }
+        contentMin = max(200, minSize.width - Self.sidebarMin)
+        perSidebar = need.perSidebar
+        minHeight = minSize.height
+        split.splitViewItems.last?.minimumThickness = max(200, contentMin - split.splitView.dividerThickness)
+        w.minSize = minSize
+        w.contentMinSize = minSize
+        if w.frame.width < minSize.width - 0.5 || w.frame.height < minSize.height - 0.5 { fitOnScreen() }
+    }
+
+    /// Keeps the sidebar's maximum thickness within what fits beside `contentMin` without ever changing the window frame.
+    func fitSidebar() {
+        guard let w = window, let side = split.splitViewItems.first else { return }
+        let most = Self.maxSidebarWidth(windowWidth: w.contentLayoutRect.width, contentMin: contentMin, perSidebar: perSidebar)
+        if side.maximumThickness != most { side.maximumThickness = most }
+    }
+
+    /// Brings an off-screen or undersized frame onto its screen without disturbing tiled halves or valid placements.
+    func fitOnScreen() {
+        guard let w = window, let screen = w.screen ?? NSScreen.main else { return }
+        if screen.frame.contains(w.frame) && w.frame.width >= w.minSize.width - 0.5 && w.frame.height >= w.minSize.height - 0.5 { return }
+        let v = screen.visibleFrame
+        var f = w.frame
+        f.size.width = min(max(f.width, w.minSize.width), max(v.width, w.minSize.width))
+        f.size.height = min(max(f.height, w.minSize.height), max(v.height, w.minSize.height))
+        f.origin.x = min(max(f.minX, v.minX), max(v.maxX - f.width, v.minX))
+        f.origin.y = min(max(f.minY, v.minY), max(v.maxY - f.height, v.minY))
+        if f != w.frame { w.setFrame(f, display: w.isVisible) }
+    }
 
     /// The window's size, sidebar, toolbar set and display mode, into the store (nothing in ~/Library/Preferences).
     func saveLayout() {
@@ -311,22 +394,39 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         leaveDock()
         QLPreviewPanel.sharedPreviewPanelExists() ? QLPreviewPanel.shared().orderOut(nil) : ()
     }
-    func windowDidResize(_ n: Notification) { content.relayout() }
+    func windowDidResize(_ n: Notification) { fitSidebar(); content.relayout() }
+    func windowDidChangeScreen(_ n: Notification) { applyMinimum() }
+    func windowDidEndSheet(_ n: Notification) { repairBar(); applyMinimum(sheetClosed: true); relayoutBar() }
+
+    private func settleBarSoon() {
+        guard !remeasuring else { return }
+        remeasuring = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.remeasuring = false
+            self.repairBar()
+            self.applyMinimum()
+            self.relayoutBar()
+        }
+    }
+
+    private func relayoutBar() {
+        guard let w = window, let frame = w.contentView?.superview else { return }
+        func mark(_ v: NSView) { v.needsLayout = true; v.subviews.forEach(mark) }
+        for v in frame.subviews where v !== w.contentView { mark(v) }
+        frame.layoutSubtreeIfNeeded()
+    }
 
     // MARK: data
 
     /// Reads the store again and shows the pane's entries, searched and sorted; the selection keeps what is still there.
     func reload() {
         all = store.entries(deleted: pane == .deleted)
-        if foldCache.count > all.count + 256 { let ids = Set(all.map(\.id)); foldCache = foldCache.filter { ids.contains($0.key) } }
-        let q = Array(fold(query.trimmingCharacters(in: .whitespacesAndNewlines)))
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var list = all.filter { inPane($0, pane) }
         if !q.isEmpty {
-            list = list.filter { e in
-                let f = foldCache[e.id].flatMap { $0.digest == e.digest ? $0.f : nil }
-                    ?? { let f = fold(e.searchable(shownTitle(e))); foldCache[e.id] = (e.digest, f); return f }()
-                return f.withUnsafeBytes { h in q.withUnsafeBytes { nd in memmem(h.baseAddress, h.count, nd.baseAddress, nd.count) != nil } }
-            }
+            let hit = store.search(q, deleted: pane == .deleted)
+            list = list.filter { hit.contains($0.id) }
         }
         shown = sorted(list)
         let ids = Set(shown.map(\.id))
@@ -378,7 +478,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         } else {
             let picked = self.picked
             let f = Facts(picked)
-            if !f.complete { TextStats.shared.prepare(picked) { [weak self] in self?.updateStatus() } }
+            if !f.complete { TextStats.shared.prepare(picked, store: store) { [weak self] in self?.updateStatus() } }
             s.append(NSAttributedString(string: String(format: L("%@ of %@ selected"), grouped(order.count), grouped(shown.count)),
                                         attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold), .foregroundColor: NSColor.labelColor]))
             if !f.parts.isEmpty {
@@ -436,7 +536,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     }
 
     @objc func pastePlainIntoApp(_ sender: Any?) {
-        let t = Copia.plainText(picked)
+        let t = Copia.plainText(picked, store: store)
         guard pane != .deleted, !t.isEmpty else { return }
         let own = Copia.writePlain(t, concealed: picked.contains(where: \.concealed), to: pasteboard); monitor?.ownCount = own
         used()
@@ -490,7 +590,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     }
 
     @objc func copyAsPlainText(_ sender: Any?) {
-        let t = Copia.plainText(picked)
+        let t = Copia.plainText(picked, store: store)
         guard !t.isEmpty else { return }
         let own = Copia.writePlain(t, concealed: picked.contains(where: \.concealed), to: pasteboard); monitor?.ownCount = own
         copied(order, true)
@@ -727,7 +827,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         picked.flatMap { e -> [Any] in
             switch e.kind {
             case .image, .files: return entryFiles(e, store: store)
-            default: return [e.text]
+            default: return [e.text.isEmpty && e.hasText ? store.text(e.id) : e.text]
             }
         }
     }
@@ -806,6 +906,12 @@ final class BrowserWindow: NSWindow, QLPreviewPanelDataSource, QLPreviewPanelDel
     /// its picture (a new temporary file on every call made it fade in instead; test machine, 2026-11-14).
     private var files: [Int64: URL] = [:]
 
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        // Leave frames within the screen alone so macOS tiling halves (which reach a few pt past visibleFrame) are not trimmed.
+        if let s = screen ?? self.screen, s.frame.contains(frameRect) { return frameRect }
+        return super.constrainFrameRect(frameRect, to: screen)
+    }
+
     override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
     override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
         panel.dataSource = self
@@ -852,17 +958,52 @@ extension NSToolbarItem.Identifier {
 }
 
 extension BrowserController: NSToolbarDelegate, NSSharingServicePickerToolbarItemDelegate, NSSearchFieldDelegate {
+    static let fixedToolbarItems: [NSToolbarItem.Identifier] = [.toggleSidebar, .sidebarTrackingSeparator]
+
     func toolbarDefaultItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .view, .sortBy, .flexibleSpace, .share, .search]
+        Self.fixedToolbarItems + [.view, .sortBy, .flexibleSpace, .share, .search]
     }
 
-    /// View and Sort By stay in the toolbar whatever is customised (his recording: Sort By removed left no visible way
-    /// to sort). HIG, Toolbars: the toolbar can't be the only place for a command, so sorting is also in the View menu
-    /// and on a right-click on empty space, as in Finder.
-    func toolbarImmovableItemIdentifiers(_ t: NSToolbar) -> Set<NSToolbarItem.Identifier> { [.view, .sortBy] }
+    /// Sidebar button, tracking separator, View and Sort By stay in the toolbar whatever is customised.
+    func toolbarImmovableItemIdentifiers(_ t: NSToolbar) -> Set<NSToolbarItem.Identifier> {
+        Set(Self.fixedToolbarItems + [.view, .sortBy])
+    }
+
+    func toolbar(_ t: NSToolbar, itemIdentifier: NSToolbarItem.Identifier, canBeInsertedAt index: Int) -> Bool {
+        if let i = Self.fixedToolbarItems.firstIndex(of: itemIdentifier) { return index == i }
+        return index == NSNotFound || index >= Self.fixedToolbarItems.count
+    }
+
+    /// Keeps the fixed start (sidebar button + tracking separator) and required items (View, Sort By) after it.
+    static func repairedToolbar(_ ids: [NSToolbarItem.Identifier]) -> [NSToolbarItem.Identifier] {
+        var rest = ids.filter { !fixedToolbarItems.contains($0) }
+        if !rest.contains(.view) { rest.insert(.view, at: 0) }
+        if !rest.contains(.sortBy) {
+            let after = rest.firstIndex(of: .view).map { $0 + 1 } ?? 0
+            rest.insert(.sortBy, at: after)
+        }
+        return fixedToolbarItems + rest
+    }
+
+    func repairBar() {
+        guard let tb = toolbar, !tb.customizationPaletteIsRunning else { return }
+        let ids = tb.items.map(\.itemIdentifier), good = Self.repairedToolbar(ids)
+        guard ids != good else { return }
+        repairing = true
+        defer { repairing = false }
+        var k = 0
+        while k < good.count {
+            let now = tb.items.map(\.itemIdentifier)
+            if k < now.count && now[k] == good[k] { k += 1; continue }
+            if let j = now.indices.dropFirst(k).first(where: { now[$0] == good[k] }) { tb.removeItem(at: j) }
+            tb.insertItem(withItemIdentifier: good[k], at: k)
+            k += 1
+        }
+        while tb.items.count > good.count { tb.removeItem(at: tb.items.count - 1) }
+    }
 
     func toolbarAllowedItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .view, .sortBy, .share, .delete, .quickLook, .search, .space, .flexibleSpace]
+        Self.fixedToolbarItems + [.view, .sortBy, .share, .delete, .quickLook, .search, .space, .flexibleSpace]
     }
 
     func toolbar(_ t: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
@@ -874,13 +1015,13 @@ extension BrowserController: NSToolbarDelegate, NSSharingServicePickerToolbarIte
             g.paletteLabel = L("View")
             g.controlRepresentation = .automatic
             g.selectedIndex = ViewMode.allCases.firstIndex(of: mode) ?? 0
-            viewItem = g
+            if flag { viewItem = g }
             return g
         case .sortBy:
             let it = NSMenuToolbarItem(itemIdentifier: id)
             it.image = NSImage(systemSymbolName: "arrow.up.arrow.down", accessibilityDescription: L("Sort By"))
             it.label = L("Sort By"); it.paletteLabel = L("Sort By")
-            it.menu = sortMenu()
+            it.menu = flag ? sortMenu() : NSMenu()
             it.showsIndicator = true
             return it
         case .share:
@@ -910,14 +1051,163 @@ extension BrowserController: NSToolbarDelegate, NSSharingServicePickerToolbarIte
             it.searchField.action = #selector(search(_:))
             it.searchField.sendsSearchStringImmediately = true
             it.searchField.delegate = self
-            searchItem = it
+            if flag { searchItem = it }
             return it
         default:
             return nil
         }
     }
 
-    func toolbarWillAddItem(_ n: Notification) { validateToolbar() }
+    func toolbarWillAddItem(_ n: Notification) {
+        validateToolbar()
+        if !repairing, (n.object as? NSToolbar) === toolbar { settleBarSoon() }
+    }
+
+    func toolbarDidRemoveItem(_ n: Notification) {
+        if let item = n.userInfo?["item"] as? NSToolbarItem, item.itemIdentifier == .search {
+            searchItem?.searchField.stringValue = ""
+            if !query.isEmpty { query = ""; reload() }
+            searchItem = nil
+        }
+        if !repairing, (n.object as? NSToolbar) === toolbar { settleBarSoon() }
+    }
 
     func items(for item: NSSharingServicePickerToolbarItem) -> [Any] { shareItems() }
+}
+
+/// Off-screen toolbar sizer (same method as Merum's Sizer): measures the narrowest width at which every toolbar item
+/// stays out of the » overflow and NSSearchToolbarItem stays a field rather than folding to a magnifier.
+final class BrowserSizer: NSObject, NSToolbarDelegate {
+    private weak var owner: BrowserController?
+    private var ids: [NSToolbarItem.Identifier] = []
+    private var window: NSWindow?
+    private var split: NSSplitViewController?
+    private var cachedSignature: String?
+    private var cachedNeed: Need?
+    static let widest: CGFloat = 2400
+
+    struct Need { var content: CGFloat; var barHeight: CGFloat; var perSidebar: CGFloat = 0 }
+
+    init(owner: BrowserController) { self.owner = owner }
+
+    func measure() -> Need {
+        guard let owner, let bar = owner.toolbar else { return Need(content: BrowserController.toolbarMinimum, barHeight: 52) }
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let sig = "1 | " + bar.items.map(\.itemIdentifier.rawValue).joined(separator: ",")
+            + " | \(os.majorVersion).\(os.minorVersion).\(os.patchVersion) | \(NSFont.systemFontSize) \(NSFont.smallSystemFontSize)"
+        if cachedSignature == sig, let cachedNeed { return cachedNeed }
+        let need = measured(bar)
+        cachedSignature = sig
+        cachedNeed = need
+        return need
+    }
+
+    private func measured(_ bar: NSToolbar) -> Need {
+        let side = BrowserController.sidebarMin
+        let w = twin(bar.items.map(\.itemIdentifier))
+        guard let split else { return Need(content: BrowserController.toolbarMinimum, barHeight: 52) }
+        split.splitViewItems[0].isCollapsed = false
+        let shown = narrowest(w) { w.layoutIfNeeded(); split.splitView.setPosition(side, ofDividerAt: 0) }
+        let sideWidth = split.splitViewItems[0].viewController.view.frame.width
+        let most = BrowserController.sidebarMax
+        let shownWide = narrowest(w, from: most + 50) { w.layoutIfNeeded(); split.splitView.setPosition(most, ofDividerAt: 0) }
+        let wideWidth = split.splitViewItems[0].viewController.view.frame.width
+        split.splitViewItems[0].isCollapsed = true
+        let hidden = narrowest(w) {}
+        split.splitViewItems[0].isCollapsed = false
+        let baseSide = sideWidth > 0 ? sideWidth : side
+        let contentAtMin = shown - baseSide
+        let content = max(contentAtMin, hidden - side, 200).rounded(.up)
+        let contentWide = shownWide - (wideWidth > side ? wideWidth : most)
+        let perSidebar = wideWidth > side + 1 ? max(0, (contentWide - contentAtMin) / (wideWidth - baseSide)) : 0
+        let barHeight = max(38, (w.frame.height - w.contentLayoutRect.height).rounded(.up))
+        return Need(content: content, barHeight: barHeight, perSidebar: perSidebar)
+    }
+
+    private func narrowest(_ w: NSWindow, from start: CGFloat = 120, _ settle: () -> Void) -> CGFloat {
+        var lo: CGFloat = start, hi: CGFloat = Self.widest
+        func look(_ width: CGFloat) -> Look {
+            var f = w.frame; f.size.width = width
+            w.setFrame(f, display: false)
+            settle()
+            w.layoutIfNeeded()
+            return Look(w)
+        }
+        let whole = look(hi)
+        while hi - lo > 1 {
+            let mid = ((lo + hi) / 2).rounded()
+            if look(mid).holds(whole) { hi = mid } else { lo = mid }
+        }
+        func grown(_ width: CGFloat) -> Bool {
+            _ = look(lo); guard look(width).holds(whole) else { return false }
+            _ = look(Self.widest); return look(width).holds(whole)
+        }
+        guard !grown(hi) else { return hi + 1 }
+        var below = hi, step: CGFloat = 2
+        var above = min(hi + step, Self.widest)
+        while above < Self.widest && !grown(above) { below = above; step *= 2; above = min(hi + step, Self.widest) }
+        while above - below > 1 {
+            let mid = ((below + above) / 2).rounded()
+            if grown(mid) { above = mid } else { below = mid }
+        }
+        return above + 1
+    }
+
+    private struct Look {
+        var items = 0
+        var searchField = true
+        init(_ w: NSWindow) {
+            guard let tb = w.toolbar else { return }
+            let spacers: Set<NSToolbarItem.Identifier> = [.flexibleSpace, .space, .sidebarTrackingSeparator]
+            items = (tb.visibleItems ?? []).filter { !spacers.contains($0.itemIdentifier) }.count
+            for case let s as NSSearchToolbarItem in tb.items where s.searchField.isHiddenOrHasHiddenAncestor { searchField = false }
+        }
+        func holds(_ whole: Look) -> Bool { items >= whole.items && (searchField || !whole.searchField) }
+    }
+
+    private func twin(_ items: [NSToolbarItem.Identifier]) -> NSWindow {
+        if let window, ids == items { return window }
+        ids = items
+        if let window, let tb = window.toolbar {
+            while !tb.items.isEmpty { tb.removeItem(at: 0) }
+            for (i, id) in items.enumerated() { tb.insertItem(withItemIdentifier: id, at: i) }
+            return window
+        }
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 500),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                         backing: .buffered, defer: true)
+        w.isReleasedWhenClosed = false
+        w.isRestorable = false
+        w.titleVisibility = .visible
+        w.title = L("Recently Deleted")
+        let s = NSSplitViewController()
+        let a = NSViewController(); a.view = NSView()
+        let b = NSViewController(); b.view = NSView()
+        let side = NSSplitViewItem(sidebarWithViewController: a)
+        side.minimumThickness = BrowserController.sidebarMin
+        side.maximumThickness = BrowserController.sidebarMax
+        side.canCollapse = true
+        let main = NSSplitViewItem(viewController: b)
+        main.minimumThickness = 10
+        s.addSplitViewItem(side); s.addSplitViewItem(main)
+        w.contentViewController = s
+        w.minSize = NSSize(width: 50, height: 50)
+        let tb = NSToolbar(identifier: "Copia Measure")
+        tb.delegate = self
+        tb.displayMode = owner?.toolbar?.displayMode ?? .iconOnly
+        tb.allowsUserCustomization = false
+        tb.autosavesConfiguration = false
+        w.toolbar = tb
+        w.toolbarStyle = .unified
+        w.setFrame(NSRect(x: 0, y: 0, width: 1000, height: 500), display: false)
+        window = w; split = s
+        return w
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { ids }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { ids }
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        guard let owner, let bar = owner.toolbar else { return nil }
+        return owner.toolbar(bar, itemForItemIdentifier: id, willBeInsertedIntoToolbar: false)
+    }
 }

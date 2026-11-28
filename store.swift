@@ -44,6 +44,7 @@ final class Store {
         try exec("PRAGMA synchronous = NORMAL")
         try exec("PRAGMA foreign_keys = ON")
         try exec("PRAGMA journal_size_limit = 4194304")
+        try exec("PRAGMA mmap_size = 67108864")
         try exec("""
             CREATE TABLE IF NOT EXISTS entries(
               id INTEGER PRIMARY KEY, copied REAL NOT NULL, app TEXT, kind TEXT NOT NULL, title TEXT NOT NULL,
@@ -59,17 +60,19 @@ final class Store {
             CREATE TABLE IF NOT EXISTS originals(
               entry INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE, item INTEGER NOT NULL,
               type TEXT NOT NULL, data BLOB, file TEXT, PRIMARY KEY(entry, item, type)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS search_text(
+              entry INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE, folded BLOB NOT NULL);
             """)
         // Version 2 (2026-11-14): a link's own address and the page picture it carried (link.swift).
         if query("PRAGMA user_version", [], { int($0, 0) }).first ?? 0 < 2 {
-            let cols = Set(query("PRAGMA table_info(entries)", [], { text($0, 1) ?? "" }))
+            let cols = Set(query("PRAGMA table_info(entries)", [], { colText($0, 1) ?? "" }))
             for c in ["url", "picture"] where !cols.contains(c) { try exec("ALTER TABLE entries ADD COLUMN \(c) TEXT") }
             try exec("PRAGMA user_version = 2")
         }
         // Version 3 (0.5): the content key (contentKey in model.swift), filled for every entry already kept, and the
         // twins it finds merged into their newest copy, as a copy made today would be.
         if query("PRAGMA user_version", [], { int($0, 0) }).first ?? 0 < 3 {
-            let cols = Set(query("PRAGMA table_info(entries)", [], { text($0, 1) ?? "" }))
+            let cols = Set(query("PRAGMA table_info(entries)", [], { colText($0, 1) ?? "" }))
             if !cols.contains("ckey") { try exec("ALTER TABLE entries ADD COLUMN ckey TEXT") }
             try exec("CREATE INDEX IF NOT EXISTS entries_ckey ON entries(ckey)")
             run("BEGIN")
@@ -81,12 +84,27 @@ final class Store {
             run("PRAGMA user_version = 3")
             run("COMMIT")
         }
+        // Version 4 (2026-11-28): character counts on entries and folded search blobs in search_text so list views
+        // never hold full texts or folded buffers in RAM.
+        if query("PRAGMA user_version", [], { int($0, 0) }).first ?? 0 < 4 {
+            let cols = Set(query("PRAGMA table_info(entries)", [], { colText($0, 1) ?? "" }))
+            if !cols.contains("chars") { try exec("ALTER TABLE entries ADD COLUMN chars INTEGER NOT NULL DEFAULT 0") }
+            run("BEGIN")
+            for e in entries(where: "1 = 1", [], includeText: true) {
+                let ch = e.text.count
+                run("UPDATE entries SET chars = ? WHERE id = ?", [ch, e.id])
+                run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)",
+                    [e.id, Data(fold(e.searchable(shownTitle(e))))])
+            }
+            run("PRAGMA user_version = 4")
+            run("COMMIT")
+        }
     }
 
     /// Entries with the same content key become one: the newest copy stays (a live one before one in Recently
     /// Deleted), with the latest date of the group; the rest are removed.
     private func mergeTwins() {
-        let groups = query("SELECT ckey FROM entries WHERE ckey IS NOT NULL GROUP BY ckey HAVING COUNT(*) > 1", [], { text($0, 0) ?? "" })
+        let groups = query("SELECT ckey FROM entries WHERE ckey IS NOT NULL GROUP BY ckey HAVING COUNT(*) > 1", [], { colText($0, 0) ?? "" })
         for k in groups {
             let rows = query("SELECT id, copied FROM entries WHERE ckey = ? ORDER BY deleted IS NOT NULL, copied DESC, id DESC", [k],
                              { (int($0, 0), sqlite3_column_double($0, 1)) })
@@ -108,8 +126,10 @@ final class Store {
     @discardableResult
     func add(_ e: Entry, _ items: [[Rep]]) -> Int64 {
         let found = e.key.flatMap { k in query("SELECT id, digest FROM entries WHERE ckey = ? ORDER BY copied DESC LIMIT 1", [k],
-                                                { (int($0, 0), text($0, 1) ?? "") }).first }
-            ?? query("SELECT id, digest FROM entries WHERE digest = ? ORDER BY copied DESC LIMIT 1", [e.digest], { (int($0, 0), text($0, 1) ?? "") }).first
+                                                { (int($0, 0), colText($0, 1) ?? "") }).first }
+            ?? query("SELECT id, digest FROM entries WHERE digest = ? ORDER BY copied DESC LIMIT 1", [e.digest], { (int($0, 0), colText($0, 1) ?? "") }).first
+        let ch = e.charCount
+        let folded = Data(fold(e.searchable(shownTitle(e))))
         if let (id, digest) = found {
             run("BEGIN")
             run("UPDATE entries SET copied = ?, app = COALESCE(?, app), deleted = NULL WHERE id = ?",
@@ -119,20 +139,22 @@ final class Store {
                 insertReps(id, items)
                 run("""
                     UPDATE entries SET kind = ?, title = ?, text = ?, bytes = ?, count = ?, width = ?, height = ?, thumb = ?,
-                    digest = ?, concealed = ?, url = ?, picture = ?, ckey = ? WHERE id = ?
+                    digest = ?, concealed = ?, url = ?, picture = ?, ckey = ?, chars = ? WHERE id = ?
                     """, [e.kind.rawValue, e.title, e.text, e.bytes, e.count, e.width, e.height, e.thumb, e.digest,
-                          e.concealed ? 1 : 0, e.url, e.picture, e.key, id])
+                          e.concealed ? 1 : 0, e.url, e.picture, e.key, ch, id])
+                run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)", [id, folded])
             }
             run("COMMIT")
             return id
         }
         run("BEGIN")
         run("""
-            INSERT INTO entries(copied, app, kind, title, text, bytes, count, width, height, thumb, digest, concealed, url, picture, ckey)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO entries(copied, app, kind, title, text, bytes, count, width, height, thumb, digest, concealed, url, picture, ckey, chars)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, [e.copied.timeIntervalSince1970, e.app, e.kind.rawValue, e.title, e.text, e.bytes, e.count, e.width,
-                  e.height, e.thumb, e.digest, e.concealed ? 1 : 0, e.url, e.picture, e.key])
+                  e.height, e.thumb, e.digest, e.concealed ? 1 : 0, e.url, e.picture, e.key, ch])
         let id = sqlite3_last_insert_rowid(db)
+        run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)", [id, folded])
         insertReps(id, items)
         run("COMMIT")
         return id
@@ -159,25 +181,74 @@ final class Store {
         run("COMMIT")
     }
 
-    /// Newest first.
+    /// Newest first. Lightweight metadata: texts larger than Entry.inlineTextLimit stay on disk until needed.
     func entries(deleted: Bool = false) -> [Entry] {
-        entries(where: "deleted IS \(deleted ? "NOT NULL" : "NULL")", [])
+        entries(where: "deleted IS \(deleted ? "NOT NULL" : "NULL")", [], includeText: false)
     }
 
-    /// One entry, deleted or not (the paste queue holds ids).
-    func entry(_ id: Int64) -> Entry? { entries(where: "id = ?", [id]).first }
+    /// Count of active or deleted entries without loading rows.
+    func count(deleted: Bool = false) -> Int {
+        query("SELECT COUNT(*) FROM entries WHERE deleted IS \(deleted ? "NOT NULL" : "NULL")", [], { int($0, 0) }).first.map(Int.init) ?? 0
+    }
 
-    private func entries(where w: String, _ args: [Any?]) -> [Entry] {
-        query("""
-            SELECT id, copied, app, kind, title, text, bytes, count, width, height, thumb, digest, deleted, concealed, url, picture, ckey
+    /// One entry, deleted or not (with its full text loaded).
+    func entry(_ id: Int64) -> Entry? { entries(where: "id = ?", [id], includeText: true).first }
+
+    /// Full plain text of one entry, read on demand from SQLite.
+    func text(_ id: Int64) -> String {
+        query("SELECT text FROM entries WHERE id = ?", [id], { colText($0, 0) ?? "" }).first ?? ""
+    }
+
+    /// First `limit` characters of an entry's text (for thumbnails and deck cards without loading megabytes).
+    func textPrefix(_ id: Int64, limit: Int) -> String {
+        query("SELECT substr(text, 1, ?) FROM entries WHERE id = ?", [limit, id], { colText($0, 0) ?? "" }).first ?? ""
+    }
+
+    /// Case-, diacritic-, width- and ё/е-insensitive substring search in SQLite over `search_text`, keeping RAM flat.
+    func search(_ rawQuery: String, deleted: Bool = false) -> Set<Int64> {
+        let q = Data(fold(rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)))
+        guard !q.isEmpty else { return [] }
+        let ids = query("SELECT entry FROM search_text WHERE instr(folded, ?) > 0", [q], { int($0, 0) })
+        return Set(ids)
+    }
+
+    /// Read-only off-main-thread batch text fetch (used by TextStats.prepare so WAL readers never contend with writes).
+    static func readTexts(_ ids: [Int64], in dir: URL) -> [Int64: String] {
+        guard !ids.isEmpty else { return [:] }
+        let path = dir.appendingPathComponent("copia.sqlite").path
+        var ro: OpaquePointer?
+        guard sqlite3_open_v2(path, &ro, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
+            if let ro { sqlite3_close_v2(ro) }
+            return [:]
+        }
+        defer { sqlite3_close_v2(ro) }
+        var s: OpaquePointer?
+        guard sqlite3_prepare_v2(ro, "SELECT text FROM entries WHERE id = ?", -1, &s, nil) == SQLITE_OK else { return [:] }
+        defer { sqlite3_finalize(s) }
+        var out: [Int64: String] = [:]
+        for id in ids {
+            sqlite3_reset(s)
+            sqlite3_bind_int64(s, 1, id)
+            if sqlite3_step(s) == SQLITE_ROW, sqlite3_column_type(s, 0) != SQLITE_NULL {
+                out[id] = String(cString: sqlite3_column_text(s, 0))
+            }
+        }
+        return out
+    }
+
+    private func entries(where w: String, _ args: [Any?], includeText: Bool) -> [Entry] {
+        let textExpr = includeText ? "text"
+            : "CASE WHEN (kind = 'files' AND count <= 100) OR (kind != 'files' AND bytes <= \(Entry.inlineTextLimit)) THEN text ELSE '' END"
+        return query("""
+            SELECT id, copied, app, kind, title, \(textExpr), bytes, count, width, height, thumb, digest, deleted, concealed, url, picture, ckey, chars
             FROM entries WHERE \(w) ORDER BY copied DESC, id DESC
             """, args) { s in
-            Entry(id: int(s, 0), copied: Date(timeIntervalSince1970: sqlite3_column_double(s, 1)), app: text(s, 2),
-                  kind: Kind(rawValue: text(s, 3) ?? "") ?? .other, title: text(s, 4) ?? "", text: text(s, 5) ?? "",
-                  bytes: Int(int(s, 6)), count: Int(int(s, 7)), width: Int(int(s, 8)), height: Int(int(s, 9)),
-                  thumb: text(s, 10), digest: text(s, 11) ?? "",
+            Entry(id: int(s, 0), copied: Date(timeIntervalSince1970: sqlite3_column_double(s, 1)), app: colText(s, 2),
+                  kind: Kind(rawValue: colText(s, 3) ?? "") ?? .other, title: colText(s, 4) ?? "", text: colText(s, 5) ?? "",
+                  bytes: Int(int(s, 6)), chars: Int(int(s, 17)), count: Int(int(s, 7)), width: Int(int(s, 8)), height: Int(int(s, 9)),
+                  thumb: colText(s, 10), digest: colText(s, 11) ?? "",
                   deleted: sqlite3_column_type(s, 12) == SQLITE_NULL ? nil : Date(timeIntervalSince1970: sqlite3_column_double(s, 12)),
-                  concealed: int(s, 13) != 0, url: text(s, 14), picture: text(s, 15), key: text(s, 16))
+                  concealed: int(s, 13) != 0, url: colText(s, 14), picture: colText(s, 15), key: colText(s, 16))
         }
     }
 
@@ -185,7 +256,7 @@ final class Store {
     func reps(_ id: Int64) -> [[Rep]] {
         var out: [[Rep]] = []
         for (i, r) in query("SELECT item, type, data, file FROM reps WHERE entry = ? ORDER BY item, type", [id], { s in
-            (Int(int(s, 0)), Rep(type: text(s, 1) ?? "", data: blob(s, 2), file: text(s, 3)))
+            (Int(int(s, 0)), Rep(type: colText(s, 1) ?? "", data: blob(s, 2), file: colText(s, 3)))
         }) {
             while out.count <= i { out.append([]) }
             out[i].append(r)
@@ -222,7 +293,7 @@ final class Store {
         let used = Set(query("""
             SELECT file FROM reps WHERE file IS NOT NULL UNION SELECT file FROM originals WHERE file IS NOT NULL
             UNION SELECT thumb FROM entries WHERE thumb IS NOT NULL UNION SELECT picture FROM entries WHERE picture IS NOT NULL
-            """, [], { text($0, 0) ?? "" }))
+            """, [], { colText($0, 0) ?? "" }))
         let fm = FileManager.default
         for sub in ["images", "blobs"] {
             for f in (try? fm.contentsOfDirectory(atPath: dir.appendingPathComponent(sub).path)) ?? [] where !used.contains(sub + "/" + f) {
@@ -249,7 +320,7 @@ final class Store {
     /// as it was is kept once, the first time, so «Revert to Original» can bring it back (ClipBook's Restore). The
     /// entry stays where it was in the list; its title, text, size and digest follow the new content.
     func edit(_ id: Int64, plain: String, rtf: Data?) {
-        guard let old = entries().first(where: { $0.id == id }) else { return }
+        guard let old = entry(id) else { return }
         run("BEGIN")
         if !hasOriginal(id) { run("INSERT INTO originals SELECT entry, item, type, data, file FROM reps WHERE entry = ?", [id]) }
         run("DELETE FROM reps WHERE entry = ? AND item = 0", [id])
@@ -266,7 +337,7 @@ final class Store {
 
     /// Puts the copy back as it was copied.
     func revert(_ id: Int64) {
-        guard hasOriginal(id), let old = entries().first(where: { $0.id == id }) else { return }
+        guard hasOriginal(id), let old = entry(id) else { return }
         run("BEGIN")
         run("DELETE FROM reps WHERE entry = ?", [id])
         run("INSERT INTO reps SELECT entry, item, type, data, file FROM originals WHERE entry = ?", [id])
@@ -279,8 +350,9 @@ final class Store {
     private func refresh(_ id: Int64, from items: [[Rep]], app: String?) {
         let loaded = items.map { $0.map { Rep(type: $0.type, data: data($0)) } }
         guard let (e, _) = prepare(Snapshot(items: loaded, source: app), dir: dir) else { return }
-        run("UPDATE entries SET kind = ?, title = ?, text = ?, bytes = ?, digest = ?, url = ?, picture = ?, ckey = ? WHERE id = ?",
-            [e.kind.rawValue, e.title, e.text, e.bytes, e.digest, e.url, e.picture, e.key, id])
+        run("UPDATE entries SET kind = ?, title = ?, text = ?, bytes = ?, digest = ?, url = ?, picture = ?, ckey = ?, chars = ? WHERE id = ?",
+            [e.kind.rawValue, e.title, e.text, e.bytes, e.digest, e.url, e.picture, e.key, e.charCount, id])
+        run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)", [id, Data(fold(e.searchable(shownTitle(e))))])
         if e.kind == .link { run("UPDATE entries SET thumb = ? WHERE id = ?", [e.thumb, id]) }
     }
 
@@ -293,13 +365,13 @@ final class Store {
     }
 
     var keep: Keep {
-        get { query("SELECT value FROM settings WHERE key = 'keep'", [], { text($0, 0) }).first.flatMap { $0.flatMap(Keep.init) } ?? .days30 }
+        get { query("SELECT value FROM settings WHERE key = 'keep'", [], { colText($0, 0) }).first.flatMap { $0.flatMap(Keep.init) } ?? .days30 }
         set { run("INSERT OR REPLACE INTO settings(key, value) VALUES ('keep', ?)", [newValue.rawValue]) }
     }
 
     /// A plain setting by key (the panel's place per screen, …): nil when never set.
     func setting(_ key: String) -> String? {
-        query("SELECT value FROM settings WHERE key = ?", [key], { text($0, 0) }).first ?? nil
+        query("SELECT value FROM settings WHERE key = ?", [key], { colText($0, 0) }).first ?? nil
     }
 
     func setSetting(_ key: String, _ value: String) {
@@ -358,7 +430,7 @@ final class Store {
 }
 
 private func int(_ s: OpaquePointer, _ i: Int32) -> Int64 { sqlite3_column_int64(s, i) }
-private func text(_ s: OpaquePointer, _ i: Int32) -> String? {
+private func colText(_ s: OpaquePointer, _ i: Int32) -> String? {
     sqlite3_column_type(s, i) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(s, i))
 }
 private func blob(_ s: OpaquePointer, _ i: Int32) -> Data? {

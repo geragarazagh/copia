@@ -180,7 +180,7 @@ func unit() {
     let bf0 = Facts(big)
     check(!bf0.complete && bf0.parts.count == 1, "large text: size only until counted \(bf0.parts)")
     var counted0 = false
-    TextStats.shared.prepare(big) { counted0 = true }
+    TextStats.shared.prepare(big, store: bs) { counted0 = true }
     let until = Date().addingTimeInterval(10)
     while !counted0 && Date() < until { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     let bf1 = Facts(big)
@@ -589,6 +589,7 @@ func unit() {
     check(!FileManager.default.fileExists(atPath: fresh.path), "paste files: all at launch")
 
     for d in [dir, fdir, ddir, sdir, pdir] { try? FileManager.default.removeItem(at: d) }
+    memoryAndSizingTests()
     browserTests()
     keysTests()
     orderTests()
@@ -819,7 +820,7 @@ func keysTests() {
     pc.sel.clear(); pc.sel.click(pc.shown[rich].id); pc.selectionChanged()
     press(ev(36, .command, "\r"))
     check(pastes == 2 && pb.pasteboardItems?.count == 1 && pb.pasteboardItems?.first?.types.contains(.rtf) == false
-          && pb.string(forType: .string) == Copia.plainText([pc.shown[rich]]), "⌘Return: the plain text alone, pasted")
+          && pb.string(forType: .string) == Copia.plainText([pc.shown[rich]], store: st), "⌘Return: the plain text alone, pasted")
     pc.sel.clear(); pc.selectionChanged()
     press(ev(8, .command, "c"))
     check(pastes == 2 && copies.isEmpty, "⌘C with nothing picked: nothing")
@@ -1024,6 +1025,79 @@ func orderTests() {
     check(left.count == 2 && left.filter { $0.text == "same" }.count == 1, "0.4's twins merged on opening: \(left.map(\.text))")
     check(left.first?.text == "same" && left.first?.app == "com.apple.Safari", "the newest twin stays, on top")
     check(left.allSatisfy { $0.key != nil }, "every kept entry has its content key")
+}
+
+/// Lightweight entries (full text stays in SQLite, not in RAM), bounded caches, and screen-relative window sizing.
+func memoryAndSizingTests() {
+    let dir = tmpDir("mem")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let st = try! Store(dir: dir)
+    let now = Date()
+    let filler = String(repeating: "lorem ipsum dolor sit amet ", count: 3800)   // ~102 KB each
+    var ids: [Int64] = []
+    for i in 0..<50 {
+        let body = filler + " маркер\(i) самолёт"
+        let (e, it) = prepare(textSnap(body), dir: dir, at: now.addingTimeInterval(Double(i)))!
+        ids.append(st.add(e, it))
+    }
+    let list = st.entries()
+    check(list.count == 50, "50 large entries stored")
+    let heldTextBytes = list.reduce(0) { $0 + $1.text.utf8.count }
+    check(heldTextBytes == 0, "Store.entries() keeps large texts out of RAM (held \(heldTextBytes) bytes)")
+    check(list.allSatisfy { $0.hasText && $0.charCount > 100_000 }, "metadata keeps hasText and exact charCount")
+    check(metaText(list[0]).contains(counted(list[0].charCount, "character|characters")), "metaText shows exact character count without loading text")
+    check(metaFacts(list[0]) == counted(list[0].charCount, "character|characters"), "metaFacts shows exact character count without loading text")
+
+    // Search finds needles deep inside large texts (case + ё/е insensitive) without loading full texts into Panel/Browser.
+    let pc = PanelController(store: st, monitor: nil, onScreen: false)
+    check(pc.all.reduce(0) { $0 + $1.text.utf8.count } == 0, "PanelController.all holds no large text in RAM")
+    pc.view.field.stringValue = "МАРКЕР42 САМОЛЕТ"; pc.filter()
+    check(pc.shown.count == 1 && pc.shown[0].id == ids[42], "panel search finds deep needle with case+ё folding")
+    let bc = BrowserController(store: st, monitor: nil)
+    bc.query = "маркер17"; bc.reload()
+    check(bc.shown.count == 1 && bc.shown[0].id == ids[17], "browser search finds deep needle")
+    check(bc.all.reduce(0) { $0 + $1.text.utf8.count } == 0, "BrowserController.all holds no large text in RAM")
+
+    // Plain-text copy and full copy still produce the complete 100 KB text from SQLite on demand.
+    let plain = Copia.plainText([list[0]], store: st)
+    check(plain.count == list[0].charCount && plain.hasSuffix("маркер49 самолёт"), "Copia.plainText loads full text on demand")
+    let pb = NSPasteboard(name: .init("com.geragaraza.copia.test.mem\(getpid())"))
+    _ = Copia.write([(list[0], st.reps(list[0].id))], store: st, to: pb)
+    check(pb.string(forType: .string) == plain, "Copia.write writes full text intact")
+    pb.releaseGlobally()
+
+    // Thumbnail cache is bounded.
+    for i in 0..<(Thumbs.maxCache + 40) {
+        var e = list[0]; e.id = Int64(10_000 + i)
+        _ = Thumbs.shared.thumb(e, store: st, side: 40)
+    }
+    check(Thumbs.shared.cacheCount <= Thumbs.maxCache, "Thumbs cache bounded at \(Thumbs.shared.cacheCount) <= \(Thumbs.maxCache)")
+
+    // Resizable window sizing invariants across screen sizes (13" Air, 16" Pro, 1024x768, 800x600).
+    let screens: [(String, NSRect)] = [
+        ("16-inch", NSRect(x: 0, y: 70, width: 1728, height: 1010)),
+        ("13-inch Air", NSRect(x: 0, y: 70, width: 1440, height: 805)),
+        ("1024x768", NSRect(x: 0, y: 50, width: 1024, height: 693)),
+        ("800x600", NSRect(x: 0, y: 40, width: 800, height: 535)),
+    ]
+    for (name, vis) in screens {
+        let (def, minS) = BrowserController.windowSizing(visibleFrame: vis, measuredContentMin: 500, barHeight: 52)
+        check(minS.width <= vis.width && minS.height <= vis.height, "\(name): min \(minS) fits visibleFrame \(vis.size)")
+        check(def.width >= minS.width && def.height >= minS.height, "\(name): default \(def) >= min \(minS)")
+        check(def.width <= vis.width && def.height <= vis.height, "\(name): default \(def) fits visibleFrame \(vis.size)")
+        let f = BrowserController.firstFrame(visibleFrame: vis, defaultSize: def, minimum: minS)
+        check(vis.contains(f), "\(name): firstFrame \(f) inside visibleFrame \(vis)")
+        if vis.height >= 52 + SettingsView.columnHeight {
+            check(minS.height >= 52 + SettingsView.columnHeight, "\(name): min height fits Settings whole (\(minS.height))")
+        }
+    }
+    // Toolbar repair keeps fixed start and required items; maxSidebarWidth never overflows window width.
+    let rep = BrowserController.repairedToolbar([.share, .toggleSidebar, .search])
+    check(Array(rep.prefix(2)) == BrowserController.fixedToolbarItems && rep.contains(.view) && rep.contains(.sortBy), "repairedToolbar keeps fixed start and View/Sort By")
+    let sideAtMin = BrowserController.maxSidebarWidth(windowWidth: 832, contentMin: 632, perSidebar: 0.33)
+    check(sideAtMin == BrowserController.sidebarMin, "sidebar capped at min when window is at minimum (\(sideAtMin))")
+    let sideWide = BrowserController.maxSidebarWidth(windowWidth: 1400, contentMin: 632, perSidebar: 0.33)
+    check(sideWide == BrowserController.sidebarMax, "sidebar reaches max on wide window (\(sideWide))")
 }
 
 /// The big window's logic without a screen: panes, sort, the pick order, delete, Recently Deleted, the hot key text.

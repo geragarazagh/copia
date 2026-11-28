@@ -176,7 +176,7 @@ final class KindToken: NSView {
 func metaText(_ e: Entry) -> String {
     var p = [timeText(e.copied)]
     switch e.kind {
-    case .text: p.append(counted(e.text.count, "character|characters"))
+    case .text: p.append(counted(e.charCount, "character|characters"))
     case .link:   // the address under the page's title; a bare address is already the title
         if e.title != e.address { p.append(e.address) }
     case .color: if let (r, g, b) = rgb(e.title) { p.append("RGB \(r) · \(g) · \(b)") }
@@ -221,18 +221,37 @@ final class Badge: NSView {
     }
 }
 
-/// Pictures for the rows, made once per entry and kept while the app runs.
+/// Pictures for the rows, bounded LRU so scrolling thousands of entries never balloons RAM.
 final class Thumbs {
     static let shared = Thumbs()
+    static let maxCache = 200
     private var cache: [String: NSImage] = [:]
+    private var cacheOrder: [String] = []
     private var apps: [String: NSImage] = [:]
+
+    var cacheCount: Int { cache.count }
+
+    private func touch(_ key: String) {
+        if let i = cacheOrder.firstIndex(of: key) { cacheOrder.remove(at: i) }
+        cacheOrder.append(key)
+    }
+
+    private func storeThumb(_ img: NSImage, for key: String) {
+        cache[key] = img
+        touch(key)
+        if cacheOrder.count > Self.maxCache {
+            let drop = cacheOrder.count - Self.maxCache
+            for k in cacheOrder.prefix(drop) { cache.removeValue(forKey: k) }
+            cacheOrder.removeFirst(drop)
+        }
+    }
 
     /// The picture of an entry at `side` points (the panel's rows: 40; the big window's icons: up to 128).
     func thumb(_ e: Entry, store: Store, side: CGFloat = 40) -> NSImage {
         let key = "\(e.id)-\(Int(side))"
-        if let i = cache[key] { return i }
+        if let i = cache[key] { touch(key); return i }
         let i = make(e, store: store, side: side)
-        cache[key] = i
+        storeThumb(i, for: key)
         if side >= 48 { finderThumb(e, key: key, side: side) }
         return i
     }
@@ -247,7 +266,7 @@ final class Thumbs {
         QLThumbnailGenerator.shared.generateBestRepresentation(for: r) { rep, _ in
             guard let rep else { return }
             DispatchQueue.main.async {
-                self.cache[key] = rep.nsImage
+                self.storeThumb(rep.nsImage, for: key)
                 NotificationCenter.default.post(name: Thumbs.ready, object: nil)
             }
         }
@@ -256,7 +275,11 @@ final class Thumbs {
     static let ready = Notification.Name("CopiaThumbReady")
 
     /// An entry changed (edited, reverted): its pictures are made again.
-    func forget(_ id: Int64) { for k in cache.keys where k.hasPrefix("\(id)-") { cache[k] = nil } }
+    func forget(_ id: Int64) {
+        let prefix = "\(id)-"
+        for k in cache.keys where k.hasPrefix(prefix) { cache[k] = nil }
+        cacheOrder.removeAll { $0.hasPrefix(prefix) }
+    }
 
     func app(_ id: String?) -> NSImage? {
         guard let id else { return nil }
@@ -282,7 +305,7 @@ final class Thumbs {
                 return rounded(NSImage(cgImage: cg, size: .zero), side: s)
             }
             return icon(.image, s)
-        case .text where s >= 48: return page(e.text, side: s)
+        case .text where s >= 48: return page(e.text.isEmpty && e.hasText ? store.textPrefix(e.id, limit: 900) : e.text, side: s)
         case .text: return icon(.plainText, s)
         case .link:
             // What the copying app carried (link.swift): the site's icon in a row, the page's picture where there is

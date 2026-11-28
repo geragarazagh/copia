@@ -79,8 +79,12 @@ enum Copia {
 
     /// The picks as plain text: every text, link, colour and file name, joined by a new line; pictures give nothing.
     /// Copy as Plain Text and Paste as Plain Text in both windows, and the paste queue's plain items.
-    static func plainText(_ es: [Entry]) -> String {
-        es.map { $0.kind == .image ? "" : $0.text }.filter { !$0.isEmpty }.joined(separator: "\n")
+    static func plainText(_ es: [Entry], store: Store? = nil) -> String {
+        es.map { e -> String in
+            guard e.kind != .image else { return "" }
+            if !e.text.isEmpty || !e.hasText { return e.text }
+            return store?.text(e.id) ?? ""
+        }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     /// Plain text in one write, marked as Copia's own; returns the pasteboard's count after it (the monitor skips it).

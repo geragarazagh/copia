@@ -26,7 +26,8 @@ enum Drag {
                 let it = NSPasteboardItem()
                 it.setString(u.standardizedFileURL.absoluteString, forType: .fileURL)
                 if text {
-                    it.setString(e.text, forType: .string)
+                    let t = e.text.isEmpty && e.hasText ? store.text(e.id) : e.text
+                    it.setString(t, forType: .string)
                     if let r = reps.first?.first(where: { $0.type == NSPasteboard.PasteboardType.rtf.rawValue }), let d = store.data(r) {
                         it.setData(d, forType: .rtf)
                     }

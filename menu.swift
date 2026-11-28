@@ -25,7 +25,7 @@ func makeItemMenu(_ picked: [Entry], target: AnyObject, verbs v: ItemVerbs, keys
         m.addItem(it)
         return it
     }
-    let hasPlain = !Copia.plainText(picked).isEmpty
+    let hasPlain = picked.contains { $0.kind != .image && $0.hasText }
     _ = add(L("Paste"), v.paste, keys.paste)
     add(L("Paste as Plain Text"), v.pastePlain, keys.plain == .fn ? nil : HotKey(code: keys.paste.code, mods: keys.paste.mods | keys.plain.carbon))
         .isEnabled = hasPlain
@@ -98,7 +98,7 @@ extension PanelController: NSMenuDelegate {
     @objc func menuCopyPlain() {
         let picked = sel.order
         let es = picked.compactMap(entry)
-        let t = Copia.plainText(es)
+        let t = Copia.plainText(es, store: store)
         guard !t.isEmpty else { return }
         let own = Copia.writePlain(t, concealed: es.contains(where: \.concealed), to: pasteboard); monitor?.ownCount = own
         used(picked)
@@ -112,7 +112,7 @@ extension PanelController: NSMenuDelegate {
         let items: [Any] = picked.flatMap { e -> [Any] in
             switch e.kind {
             case .image, .files: return fileURLs(e)
-            default: return [e.text]
+            default: return [e.text.isEmpty && e.hasText ? store.text(e.id) : e.text]
             }
         }
         guard !items.isEmpty, let r = menuRow, r < rows.count else { return }
@@ -177,6 +177,9 @@ func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false) -> [URL] {
     let rtf = reps.first?.first { $0.type == NSPasteboard.PasteboardType.rtf.rawValue }
     let name = String(e.title.prefix(40)).replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
     let dst = folder.appendingPathComponent((name.isEmpty ? L("Text") : name) + (rtf != nil ? ".rtf" : ".txt"))
-    if let rtf, let d = store.data(rtf) { try? d.write(to: dst) } else { try? Data(e.text.utf8).write(to: dst) }
+    if let rtf, let d = store.data(rtf) { try? d.write(to: dst) } else {
+        let t = e.text.isEmpty && e.hasText ? store.text(e.id) : e.text
+        try? Data(t.utf8).write(to: dst)
+    }
     return [dst]
 }

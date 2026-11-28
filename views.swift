@@ -524,7 +524,7 @@ final class IconItem: NSCollectionViewItem {
 /// «3456 × 2234 · 6,2 МБ», «1 162 символа», «RGB 10 · 132 · 255»: what an icon or a list row says under its name.
 func metaFacts(_ e: Entry, short: Bool = false) -> String {
     switch e.kind {
-    case .text: return counted(e.text.count, "character|characters")
+    case .text: return counted(e.charCount, "character|characters")
     case .link:
         return URL(string: e.address)?.host ?? e.address
     case .color: return rgb(e.title).map { "RGB \($0.0) · \($0.1) · \($0.2)" } ?? ""
@@ -558,6 +558,10 @@ final class Plate: NSView {
 // MARK: list
 
 final class ListView: NSObject, ItemsView, NSTableViewDataSource, NSTableViewDelegate {
+    private static let listDateFormat: DateFormatter = {
+        let f = DateFormatter(); f.locale = uiLocale; f.doesRelativeDateFormatting = true; f.dateStyle = .medium; f.timeStyle = .short
+        return f
+    }()
     weak var owner: BrowserController?
     let scroll = NSScrollView()
     let table = KeyTable()
@@ -690,8 +694,7 @@ final class ListView: NSObject, ItemsView, NSTableViewDataSource, NSTableViewDel
         }()
         switch k {
         case .date:
-            let f = DateFormatter(); f.locale = uiLocale; f.doesRelativeDateFormatting = true; f.dateStyle = .medium; f.timeStyle = .short
-            cell.textField?.stringValue = o.pane == .deleted ? daysLeft(e) : f.string(from: e.copied)
+            cell.textField?.stringValue = o.pane == .deleted ? daysLeft(e) : Self.listDateFormat.string(from: e.copied)
         case .size: cell.textField?.stringValue = e.bytes > 0 ? sizeText(e.bytes) : "—"
         case .kind: cell.textField?.stringValue = kindName(e)
         case .app: cell.textField?.stringValue = appName(e.app)
@@ -843,7 +846,7 @@ final class GalleryView: NSObject, ItemsView, NSCollectionViewDataSource, NSColl
             tv.textContainerInset = NSSize(width: 24, height: 20)
             tv.font = .systemFont(ofSize: 16)
             tv.textColor = .labelColor
-            tv.string = e.text
+            tv.string = e.text.isEmpty && e.hasText ? o.store.text(e.id) : e.text
             v = sv
         case .color:
             let (r, g, b) = rgb(e.title) ?? (128, 128, 128)

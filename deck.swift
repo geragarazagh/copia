@@ -503,7 +503,8 @@ final class DeckCard: NSView {
             text.font = .systemFont(ofSize: 12, weight: .semibold)
         default:
             picture.isHidden = true
-            text.stringValue = e.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw = e.text.isEmpty && e.hasText ? store.textPrefix(e.id, limit: 900) : e.text
+            text.stringValue = shortText(raw.trimmingCharacters(in: .whitespacesAndNewlines), 900)
         }
     }
     required init?(coder: NSCoder) { fatalError() }

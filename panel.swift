@@ -124,17 +124,13 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// Reads the history again (after a capture, a delete, an undo) and redraws in one frame.
     func reload() {
         all = store.entries()
-        if foldCache.count > all.count { let ids = Set(all.map(\.id)); foldCache = foldCache.filter { ids.contains($0.key) } }
-        warmSearch()
         let gone = Set(sel.order).subtracting(all.map(\.id))
         if !gone.isEmpty { sel.remove(gone) }
         filter()
     }
 
-    /// Search: case- and diacritic-insensitive («ё» finds «е»), over what the row shows and the whole text, applied
-    /// in the same frame. Foundation's insensitive search compares Unicode at every position: 2 s per key on 5 000
-    /// entries of 1.8 KB, and still 55 ms as a literal NSString search on folded text (./test unit). So each entry is
-    /// folded once into UTF-8 bytes and searched with memmem (UTF-8 never matches in the middle of a character).
+    /// Search: case-, diacritic-, width- and ё/е-insensitive substring search in SQLite (`search_text`), keeping RAM flat
+    /// (entries hold metadata only; full folded buffers are never kept in memory).
     func filter() {
         // «/» starts a kind filter (his answer 2026-11-15 ~15:35, «круто»): the kinds whose name begins with what follows
         // are offered in place of the rows; with none («/usr/bin»), it is a search like any other.
@@ -153,21 +149,10 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             return
         }
         let pool = kindToken.map { k in all.filter { inPane($0, k) } } ?? all
-        let q = Array(fold(query.trimmingCharacters(in: .whitespacesAndNewlines)))
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if q.isEmpty { shown = pool } else {
-            // Split over the cores: one thread scans 9 MB in about 12 ms, twelve do it in one or two.
-            let hay = pool.map(folded)
-            let n = hay.count, chunks = max(1, min(n, ProcessInfo.processInfo.activeProcessorCount * 2))
-            var hit = [Bool](repeating: false, count: n)
-            hit.withUnsafeMutableBufferPointer { out in
-                let o = out
-                DispatchQueue.concurrentPerform(iterations: chunks) { c in
-                    for i in stride(from: c * n / chunks, to: (c + 1) * n / chunks, by: 1) {
-                        o[i] = hay[i].withUnsafeBytes { h in q.withUnsafeBytes { nd in memmem(h.baseAddress, h.count, nd.baseAddress, nd.count) != nil } }
-                    }
-                }
-            }
-            shown = pool.indices.filter { hit[$0] }.map { pool[$0] }
+            let hit = store.search(q, deleted: false)
+            shown = pool.filter { hit.contains($0.id) }
         }
         var r: [Row] = []
         var day: Date?
@@ -337,29 +322,8 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         return ids.compactMap { byId[$0] }
     }
 
-    /// Folded text by entry, with the digest it was folded from: a copy that replaces an entry's content (Store.add)
-    /// or an edit keeps the id, and the old fold would go on matching the old text. Entries gone are let go at reload
-    /// (the cache only grew before: memory growth in the stress runs of 2026-11-27).
-    private var foldCache: [Int64: (digest: String, f: ContiguousArray<UInt8>)] = [:]
-    private func folded(_ e: Entry) -> ContiguousArray<UInt8> {
-        if let c = foldCache[e.id], c.digest == e.digest { return c.f }
-        let f = fold(e.searchable(e.title))
-        foldCache[e.id] = (e.digest, f)
-        return f
-    }
-
-    /// Folds every entry not folded yet, off the main thread, so the first key typed after launch is as fast as the rest.
-    func warmSearch(wait: Bool = false) {
-        let todo = all.filter { foldCache[$0.id]?.digest != $0.digest }.map { ($0.id, $0.digest, $0.searchable($0.title)) }
-        guard !todo.isEmpty else { return }
-        let g = DispatchGroup()
-        g.enter()
-        DispatchQueue.global(qos: .utility).async {
-            let done = todo.map { ($0.0, $0.1, fold($0.2)) }
-            DispatchQueue.main.async { for (id, d, f) in done where self.foldCache[id]?.digest != d { self.foldCache[id] = (d, f) }; g.leave() }
-        }
-        if wait { while g.wait(timeout: .now()) == .timedOut { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) } }
-    }
+    /// Search text is pre-folded in SQLite (`search_text`) when added; nothing is held in RAM.
+    func warmSearch(wait: Bool = false) {}
 
     func updateFacts() {
         // Holding Quick Pick's modifier leaves the footer alone: the source line it once showed («Finder · Today, 2:40
@@ -372,7 +336,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             let picked = entries(sel.order)
             let f = Facts(picked)
             view.setFacts(f, note: nil)
-            if !f.complete { TextStats.shared.prepare(picked) { [weak self] in self?.updateFacts() } }
+            if !f.complete { TextStats.shared.prepare(picked, store: store) { [weak self] in self?.updateFacts() } }
         } else {
             view.setFacts(nil, note: shown.isEmpty ? "" : counted(shown.count, "object|objects"))
         }
@@ -427,7 +391,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         let picked = sel.order.compactMap(entry)
         guard !picked.isEmpty else { return }
         if plain {
-            let t = Copia.plainText(picked)
+            let t = Copia.plainText(picked, store: store)
             guard !t.isEmpty else { return }
             let own = Copia.writePlain(t, concealed: picked.contains(where: \.concealed), to: pasteboard); monitor?.ownCount = own
         } else {

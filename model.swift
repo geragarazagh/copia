@@ -24,14 +24,19 @@ struct Snapshot {
 }
 
 /// One entry of the history, without its representations (those are read only for copying).
+/// List views hold lightweight metadata: texts larger than `inlineTextLimit` bytes stay in SQLite and are read on demand
+/// (preview, copy, drag, search, stats), keeping memory flat even with thousands of large clippings.
 struct Entry: Equatable {
+    static let inlineTextLimit = 2048
+
     var id: Int64 = 0
     var copied: Date
     var app: String?
     var kind: Kind
     var title: String         // what a row shows first: the text's start, the file's name, the link's title
-    var text: String          // what search and the facts count: the whole plain text, or the file names
+    var text: String          // inline when small (<= inlineTextLimit), else empty in list loads and read via Store.text(_:)
     var bytes: Int
+    var chars: Int = 0        // character count of the full text (0 when empty or legacy unmigrated)
     var count: Int            // pasteboard items (files in a Finder copy)
     var width = 0, height = 0 // a single image's pixels
     var thumb: String?        // images/<sha>.png of the first image, or the path of the first file
@@ -44,8 +49,12 @@ struct Entry: Equatable {
     /// same picture, the same files. Copied again, the entry moves to the top instead of making a twin.
     var key: String?
 
+    /// Character count of the full text, without loading the full string into memory.
+    var charCount: Int { chars > 0 ? chars : text.count }
+    /// Whether this entry has non-empty plain text (even when `text` is deferred to SQLite).
+    var hasText: Bool { chars > 0 || !text.isEmpty }
     /// A link's address: its own field, or the text that is the address.
-    var address: String { url ?? text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var address: String { url ?? (text.isEmpty ? title : text).trimmingCharacters(in: .whitespacesAndNewlines) }
     /// What search looks through: the title, the text and, for a link selected on a page, its address.
     func searchable(_ shown: String) -> String { shown + "\n" + text + (url.map { "\n" + $0 } ?? "") }
 }
@@ -173,6 +182,7 @@ func prepare(_ s: Snapshot, dir: URL, at date: Date = Date()) -> (Entry, [[Rep]]
         e.title = L("Data")
         e.bytes = items.flatMap { $0 }.reduce(0) { $0 + ($1.data?.count ?? 0) }
     }
+    e.chars = e.text.count
     return (e, items)
 }
 
@@ -308,14 +318,28 @@ struct Facts {
 /// holding a few texts of 100-250 KB held the main thread 28-61 s in the stress runs of 2026-11-26/27, counted again
 /// on every selection change and on every copy that reloaded the big window. A text up to `inline` bytes is counted
 /// where it is asked for (well under a frame); a larger one on a queue of its own, and the facts line waits for it.
-final class TextStats: @unchecked Sendable {
+final class TextStats: @unchecked Sendable {   // mutable state guarded by lock
     struct Counts { var chars: Int; var words: Int; var tokens: Double }
     static let shared = TextStats()
     static let inline = 32 * 1024
+    static let maxKnown = 4096
     private let lock = NSLock()
     private var known: [String: Counts] = [:]
+    private var knownOrder: [String] = []
     private var pending: Set<String> = []
     private let work = DispatchQueue(label: "com.geragaraza.copia.textstats", qos: .userInitiated)
+
+    private func remember(_ digest: String, _ counts: Counts) {
+        if known[digest] == nil {
+            knownOrder.append(digest)
+            if knownOrder.count > Self.maxKnown {
+                let drop = knownOrder.count - Self.maxKnown
+                for k in knownOrder.prefix(drop) { known.removeValue(forKey: k) }
+                knownOrder.removeFirst(drop)
+            }
+        }
+        known[digest] = counts
+    }
 
     static func count(_ s: String) -> Counts {
         var ch = 0, wd = 0, inWord = false
@@ -328,29 +352,38 @@ final class TextStats: @unchecked Sendable {
         return Counts(chars: ch, words: wd, tokens: tokenEstimate(s))
     }
 
-    /// The counts, or nil for a large text not counted yet.
+    /// The counts, or nil for a large/deferred text not counted yet.
     func counts(_ e: Entry) -> Counts? {
         if e.digest.isEmpty { return Self.count(e.text) }
         lock.lock(); let k = known[e.digest]; lock.unlock()
         if let k { return k }
-        guard e.text.utf8.count <= Self.inline else { return nil }
+        guard e.bytes <= Self.inline, !e.text.isEmpty || !e.hasText else { return nil }
         let c = Self.count(e.text)
-        lock.lock(); known[e.digest] = c; lock.unlock()
+        lock.lock(); remember(e.digest, c); lock.unlock()
         return c
     }
 
     /// Counts what `entries` hold that is not counted yet, off the main thread, then runs `ready` on the main thread.
+    /// Entries whose full text was deferred to SQLite are read via a read-only connection on `store.dir`.
     /// One queue, in order: a text another call is already counting is done before this call's `ready`.
-    func prepare(_ entries: [Entry], ready: @escaping () -> Void) {
+    func prepare(_ entries: [Entry], store: Store? = nil, ready: @escaping () -> Void) {
+        let dir = store?.dir
         lock.lock()
-        let todo = entries.filter { $0.kind != .files && $0.kind != .image && !$0.digest.isEmpty
-            && known[$0.digest] == nil && !pending.contains($0.digest) }.map { ($0.digest, $0.text) }
-        for (d, _) in todo { pending.insert(d) }
+        var todo: [(id: Int64, digest: String, text: String?)] = []
+        for e in entries where e.kind != .files && e.kind != .image && !e.digest.isEmpty
+            && known[e.digest] == nil && !pending.contains(e.digest) {
+            pending.insert(e.digest)
+            let inlineText: String? = (!e.text.isEmpty || !e.hasText) ? e.text : nil
+            todo.append((e.id, e.digest, inlineText))
+        }
         lock.unlock()
         work.async {
-            for (d, t) in todo {
+            let needIDs = todo.filter { $0.text == nil }.map(\.id)
+            let loaded: [Int64: String] = if let dir, !needIDs.isEmpty { Store.readTexts(needIDs, in: dir) } else { [:] }
+            for item in todo {
+                let t = item.text ?? loaded[item.id] ?? ""
                 let c = Self.count(t)
-                self.lock.lock(); self.known[d] = c; self.pending.remove(d); self.lock.unlock()
+                self.lock.lock(); self.remember(item.digest, c); self.pending.remove(item.digest); self.lock.unlock()
             }
             DispatchQueue.main.async { ready() }
         }

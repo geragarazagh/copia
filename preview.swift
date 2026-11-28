@@ -286,7 +286,7 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
             c.frame.size = c.intrinsicContentSize
             content.addSubview(c)
             card = c
-        } else if [.text, .link, .color].contains(e.kind) || (e.kind == .other && !e.text.isEmpty) {
+        } else if [.text, .link, .color].contains(e.kind) || (e.kind == .other && e.hasText) {
             let sv = NSTextView.scrollableTextView()
             let tv = sv.documentView as! NSTextView
             sv.drawsBackground = false
@@ -353,7 +353,7 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         if let r = reps.first(where: { $0.type == NSPasteboard.PasteboardType.rtf.rawValue }), let d = store.data(r),
            let a = NSAttributedString(rtf: d, documentAttributes: nil) { return a }
         let plain = reps.first { $0.type == NSPasteboard.PasteboardType.string.rawValue }.flatMap(store.data)
-            .flatMap { String(data: $0, encoding: .utf8) } ?? e.text
+            .flatMap { String(data: $0, encoding: .utf8) } ?? (e.text.isEmpty && e.hasText ? store.text(e.id) : e.text)
         return NSAttributedString(string: plain, attributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.labelColor])
     }
 
@@ -401,7 +401,7 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         let styled = hasStyle(ts) || store.reps(e.id).first?.contains { $0.type == NSPasteboard.PasteboardType.rtf.rawValue } == true
         let rtf = styled ? ts.rtf(from: NSRange(location: 0, length: ts.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]) : nil
         store.edit(e.id, plain: tv.string, rtf: rtf)
-        entry = store.entries().first { $0.id == e.id }
+        entry = store.entry(e.id)
         Thumbs.shared.forget(e.id)
         panel?.reload()
     }
@@ -420,7 +420,7 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         store.revert(e.id)
         Thumbs.shared.forget(e.id)
         panel?.reload()
-        if let fresh = store.entries().first(where: { $0.id == e.id }) {
+        if let fresh = store.entry(e.id) {
             entry = fresh
             textView?.textStorage?.setAttributedString(attributed(fresh))
             updateFacts()
