@@ -823,14 +823,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         NSSharingServicePicker(items: items).show(relativeTo: v.bounds, of: v, preferredEdge: .maxY)
     }
 
-    func shareItems() -> [Any] {
-        picked.flatMap { e -> [Any] in
-            switch e.kind {
-            case .image, .files: return entryFiles(e, store: store)
-            default: return [e.text.isEmpty && e.hasText ? store.text(e.id) : e.text]
-            }
-        }
-    }
+    func shareItems() -> [Any] { entryShareItems(picked, store: store) }
 
     func openWithMenu() -> NSMenu {
         let m = NSMenu()
@@ -1028,6 +1021,7 @@ extension BrowserController: NSToolbarDelegate, NSSharingServicePickerToolbarIte
             let it = NSSharingServicePickerToolbarItem(itemIdentifier: id)
             it.label = L("Share"); it.paletteLabel = L("Share")
             it.delegate = self
+            it.autovalidates = false
             return it
         case .delete:
             let it = NSToolbarItem(itemIdentifier: id)

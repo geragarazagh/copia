@@ -186,6 +186,19 @@ func unit() {
     let bf1 = Facts(big)
     check(bf1.complete && bf1.parts.contains(counted(16_000, "word|words")) && bf1.parts.contains(counted(88_000, "character|characters")), "large text counted \(bf1.parts)")
     check(TextStats.count("Слушай, мне нужен пауэрбанк — для поездок; it's fine").words == 8, "TextStats words agree with wordCount")
+    // Sharing large offloaded text returns a lazy NSItemProvider (no synchronous SQLite read on toolbar validation).
+    let smallShare = entryShareItems([fs.entries().first { $0.id == fids[0] }!], store: fs)
+    check(smallShare.first as? String == "Привет, мир", "small text shares directly as String")
+    let bigShare = entryShareItems(big, store: bs)
+    let bigProv = bigShare.first as? NSItemProvider
+    check(bigProv != nil, "large offloaded text shares lazily via NSItemProvider")
+    if let bigProv {
+        let sem = DispatchSemaphore(value: 0)
+        var loaded: String?
+        bigProv.loadObject(ofClass: NSString.self) { obj, _ in loaded = obj as? String; sem.signal() }
+        _ = sem.wait(timeout: .now() + 5)
+        check(loaded == bigText, "lazy share provider loads full text off main thread")
+    }
     // Titles and thumbnail pages are capped by bytes too: one character can carry thousands of marks.
     let zalgo = "a" + String(repeating: "\u{0301}", count: 50_000) + " tail"
     check(headline(zalgo).utf8.count <= 1200, "headline capped by bytes \(headline(zalgo).utf8.count)")

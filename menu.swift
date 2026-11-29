@@ -109,12 +109,7 @@ extension PanelController: NSMenuDelegate {
     /// The system's share sheet from the row: texts as text, images and files as files.
     @objc func menuShare() {
         let picked = sel.order.compactMap(entry)
-        let items: [Any] = picked.flatMap { e -> [Any] in
-            switch e.kind {
-            case .image, .files: return fileURLs(e)
-            default: return [e.text.isEmpty && e.hasText ? store.text(e.id) : e.text]
-            }
-        }
+        let items = entryShareItems(picked, store: store)
         guard !items.isEmpty, let r = menuRow, r < rows.count else { return }
         let picker = NSSharingServicePicker(items: items)
         picker.show(relativeTo: view.table.rect(ofRow: r), of: view.table, preferredEdge: .maxX)
@@ -182,4 +177,29 @@ func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false) -> [URL] {
         try? Data(t.utf8).write(to: dst)
     }
     return [dst]
+}
+
+/// Share items for picked entries: files/images as URLs, small inline text directly, and large offloaded text as a
+/// lazy `NSItemProvider` that reads SQLite off the main thread only when a sharing service actually requests it.
+func entryShareItems(_ picked: [Entry], store: Store) -> [Any] {
+    let dir = store.dir
+    return picked.flatMap { e -> [Any] in
+        switch e.kind {
+        case .image, .files:
+            return entryFiles(e, store: store)
+        default:
+            if !e.text.isEmpty || !e.hasText { return [e.text] }
+            let id = e.id
+            let provider = NSItemProvider()
+            if !e.title.isEmpty { provider.suggestedName = e.title }
+            provider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .all) { done in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let text = Store.readTexts([id], in: dir)[id] ?? ""
+                    done(Data(text.utf8), nil)
+                }
+                return nil
+            }
+            return [provider]
+        }
+    }
 }
