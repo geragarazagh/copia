@@ -322,7 +322,10 @@ final class App: NSObject, NSApplicationDelegate {
         let fm = FileManager.default
         for f in (try? fm.contentsOfDirectory(atPath: store.dir.path)) ?? [] where f.hasPrefix("cli-request.") {
             let u = store.dir.appendingPathComponent(f)
-            guard let text = try? String(contentsOf: u, encoding: .utf8) else { continue }
+            // A request older than the CLI's wait was left by a CLI that died: dropped, never run late (a stale «quit»
+            // would end the next launch).
+            let made = (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            guard Date().timeIntervalSince(made) < 15, let text = try? String(contentsOf: u, encoding: .utf8) else { try? fm.removeItem(at: u); continue }
             let reply = runCLIRequest(text.split(separator: "\n").map(String.init))
             try? reply.write(to: store.dir.appendingPathComponent("cli-reply." + f.dropFirst("cli-request.".count)), atomically: true, encoding: .utf8)
             try? fm.removeItem(at: u)
