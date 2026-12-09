@@ -269,41 +269,18 @@ final class Thumbs {
         return i
     }
 
-    /// A file copied in Finder gets Finder's own picture of it wherever it is shown (a video's frame, a PDF's page, a
-    /// document's first page, an audio file's cover), made by Quick Look off the main thread; until it comes, and for a
-    /// file Quick Look has no picture of, the file's icon stays. Several files: the first three, each its own picture.
-    /// Pictures (screenshots) are read directly in make(). His word 2026-12-08: no blank page where macOS can show the
-    /// file; until then only the big window's single files had it.
+    /// A file copied in Finder gets Finder's own picture of it wherever it is shown, by the system's means only
+    /// (finderpictures.swift: Quick Look's thumbnail in icon mode, the file's icon until it comes and for a file the
+    /// system has no picture of). His word 2026-12-08: no blank page where macOS can show the file; 2026-12-09: every
+    /// file exactly as Finder shows it, image files too. Several files: the first three, each its own picture.
     private func finderThumbs(_ e: Entry, store: Store, key: String, side: CGFloat) {
         let paths = Array(filePaths(e, store: store).prefix(e.count == 1 ? 1 : 3))
-        let wanted = paths.enumerated().filter { _, p in
-            FileManager.default.fileExists(atPath: p)
-                && UTType(filenameExtension: (p as NSString).pathExtension)?.conforms(to: .image) != true
-        }
-        guard !wanted.isEmpty else { return }
-        let group = DispatchGroup(), lock = NSLock()
-        var got: [Int: NSImage] = [:]
-        for (i, p) in wanted {
-            group.enter()
-            let r = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: p), size: CGSize(width: side, height: side),
-                                                 scale: 2, representationTypes: .thumbnail)
-            QLThumbnailGenerator.shared.generateBestRepresentation(for: r) { rep, _ in
-                if let rep { lock.lock(); got[i] = rep.nsImage; lock.unlock() }
-                group.leave()
+        for p in paths where FinderPictures.shared.cached(p, side: side) == nil {
+            FinderPictures.shared.request(p, side: side) { [weak self, weak store] _ in
+                guard let self, let store else { return }
+                self.storeThumb(self.make(e, store: store, side: side), for: key)
+                NotificationCenter.default.post(name: Thumbs.ready, object: nil, userInfo: ["id": e.id])
             }
-        }
-        group.notify(queue: .main) {
-            guard !got.isEmpty else { return }
-            let img: NSImage
-            if e.count == 1, let one = got[0] {
-                img = one
-            } else {
-                var cards = self.fileCards(e, store: store, px: Int(side * 4))
-                for (i, im) in got where i < cards.count { cards[i] = (im, false) }
-                img = self.stack(cards, side: side)
-            }
-            self.storeThumb(img, for: key)
-            NotificationCenter.default.post(name: Thumbs.ready, object: nil, userInfo: ["id": e.id])
         }
     }
 
@@ -361,27 +338,24 @@ final class Thumbs {
                 return true
             }
         case .files:
-            let cards = fileCards(e, store: store, px: px)
+            let cards = fileCards(e, store: store, side: s)
             if e.count == 1 {
-                let (im, isPicture) = cards[0]
-                return isPicture ? rounded(im, side: s) : im
+                let im = cards[0].0
+                return NSImage(size: NSSize(width: s, height: s), flipped: false) { r in drawFinderPicture(im, in: r); return true }
             }
             return stack(cards, side: s)
         case .other: return icon(.data, s)
         }
     }
 
-    /// The first files (one, or up to three), each as its picture when it is one (a screenshot copied in Finder) or as
-    /// its icon; Quick Look's pictures replace the icons when they come (finderThumbs).
-    private func fileCards(_ e: Entry, store: Store, px: Int) -> [(NSImage, Bool)] {
+    /// The first files (one, or up to three), each as Finder draws it (finderpictures.swift): its made picture, or its
+    /// icon until the picture comes; a file that is gone: its type's icon by the name it had.
+    private func fileCards(_ e: Entry, store: Store, side: CGFloat) -> [(NSImage, Bool)] {
         let paths = filePaths(e, store: store)
         let names = e.text.components(separatedBy: "\n")
         func card(_ i: Int) -> (NSImage, Bool) {
-            if i < paths.count {
-                let p = paths[i]
-                if UTType(filenameExtension: (p as NSString).pathExtension)?.conforms(to: .image) == true,
-                   let cg = picture(URL(fileURLWithPath: p), px: px) { return (NSImage(cgImage: cg, size: .zero), true) }
-                if FileManager.default.fileExists(atPath: p) { return (NSWorkspace.shared.icon(forFile: p), false) }
+            if i < paths.count, FileManager.default.fileExists(atPath: paths[i]) {
+                return (FinderPictures.shared.image(paths[i], side: side), false)
             }
             let ext = (names[min(i, names.count - 1)] as NSString).pathExtension
             return (NSWorkspace.shared.icon(for: UTType(filenameExtension: ext) ?? .data), false)
@@ -451,7 +425,7 @@ final class Thumbs {
                     p.lineWidth = 0.5; p.stroke()
                 } else {
                     let box = s * 0.84 * scale
-                    im.draw(in: NSRect(x: c.x - box / 2, y: c.y - box / 2, width: box, height: box))
+                    drawFinderPicture(im, in: NSRect(x: c.x - box / 2, y: c.y - box / 2, width: box, height: box))
                 }
                 NSGraphicsContext.restoreGraphicsState()
             }

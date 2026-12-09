@@ -1932,6 +1932,66 @@ func panelOnScreen() {
     }
 }
 
+/// Every place Copia draws a copied file, shot on the real screen for a look (his word 2026-12-08/09: every file as
+/// Finder shows it): the panel's rows, the big window as Icons, List and Gallery, the deck's card of each kind, and
+/// Space's preview of a Markdown file. FILES are the files to copy, one entry each, plus one entry of the first three
+/// together and one whose file is gone. Windows are closed after their shot.
+func previewShots(out: String, files: [String]) {
+    let dir = tmpDir("previews")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    func snap(_ u: [URL]) -> Snapshot { Snapshot(items: u.map { [Rep(type: furl, data: Data($0.absoluteString.utf8))] }, source: "com.apple.finder") }
+    let urls = files.map { URL(fileURLWithPath: $0) }
+    let gone = dir.appendingPathComponent("gone.mov"); try? Data([0]).write(to: gone)
+    var specs = [(snap([gone]), Date().addingTimeInterval(-9000)), (snap(Array(urls.prefix(3))), Date().addingTimeInterval(-8000))]
+    for (i, u) in urls.enumerated().reversed() { specs.append((snap([u]), Date().addingTimeInterval(Double(-i * 60)))) }
+    let (st, ids) = seeded(dir, specs)
+    try? FileManager.default.removeItem(at: gone)
+    func shoot(_ n: Int, _ name: String) {
+        _ = wait(0.3) { false }
+        _ = wait(8) { !FinderPictures.shared.busy }
+        _ = wait(0.5) { false }
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        p.arguments = ["-x", "-o", "-l\(n)", out + "/" + name + ".png"]; try? p.run(); p.waitUntilExit()
+        print("shot", name)
+    }
+    let pc = PanelController(store: st, monitor: nil)
+    pc.show(); _ = wait(0.5) { false }
+    shoot(pc.window!.windowNumber, "panel-top")
+    func scrolls(_ v: NSView) -> [NSScrollView] { ((v as? NSScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrolls) }
+    if let sv = scrolls(pc.window!.contentView!).first, let doc = sv.documentView {
+        doc.scroll(NSPoint(x: 0, y: doc.bounds.height)); shoot(pc.window!.windowNumber, "panel-bottom")
+    }
+    // Space on the Markdown file's row (its name ends in .md), if there is one.
+    if let i = st.entries(deleted: false).firstIndex(where: { $0.title.hasSuffix(".md") }) {
+        let id = st.entries(deleted: false)[i].id
+        if let row = pc.rows.firstIndex(where: { if case .entry(let k) = $0 { return pc.shown[k].id == id }; return false }) {
+            pc.mouseDown(row: row, flags: [], clicks: 1)
+            pc.togglePreview(); _ = wait(2) { false }
+            shoot(pc.preview.window?.windowNumber ?? pc.window!.windowNumber, "preview-md")
+            pc.closePreview()
+        }
+    }
+    pc.hide(); _ = wait(0.5) { false }
+    let b = BrowserController(store: st, monitor: nil)
+    b.show(.all); _ = wait(0.5) { false }
+    for (m, n) in [(ViewMode.icons, "window-icons"), (.list, "window-list"), (.gallery, "window-gallery")] {
+        b.setMode(m); _ = wait(0.6) { false }
+        shoot(b.window!.windowNumber, n)
+    }
+    b.window?.close()
+    let pb = NSPasteboard(name: .init("com.geragaraza.copia.test.previews.\(getpid())"))
+    let q = PasteQueue(store: st, pasteboard: pb)
+    q.sinceKey = { 0.01 }; q.cmdDown = { false }
+    let sh = Shelf(queue: q, store: st)
+    for (k, id) in ids.enumerated() {
+        sh.open(); q.add([id]); _ = wait(0.6) { false }
+        shoot(sh.deck.window.windowNumber, String(format: "deck-%02d", k))
+        sh.close(); _ = wait(0.5) { false }
+    }
+    pb.releaseGlobally()
+}
+
 /// Return and Quick Pick paste for real (paste.swift): run in the agents' own session (cs) with TextEdit open on an empty
 /// plain-text file in front (./test cs opens it). The panel opens over it, Return pastes the first row into TextEdit, ⌘2
 /// the second row in sight, ⌘Return a rich text as plain text; TextEdit's text is read back through Accessibility. The
@@ -2026,6 +2086,7 @@ case "seed" where argv.count == 3:   // the mockup's content into a data folder,
     let lpb = NSPasteboard(name: .init("com.geragaraza.copia.test.\(getpid())"))
     _ = seeded(URL(fileURLWithPath: argv[2]), mockSpecs() + linkSpecs(lpb).map { ($0.0, $0.1.addingTimeInterval(-86400)) })
     lpb.releaseGlobally(); exit(0)
+case "previews" where argv.count >= 4: previewShots(out: argv[2], files: Array(argv[3...])); exit(0)
 case "render" where argv.count >= 5: render(app: argv[2], theme: argv[3], out: argv[4], mode: argv.count > 5 ? argv[5] : "")
 default:
     print("usage: copia-tests unit | capture | copy | general | links | render APP THEME OUT [motion]"); exit(2)
