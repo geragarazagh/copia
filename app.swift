@@ -226,6 +226,7 @@ final class App: NSObject, NSApplicationDelegate {
     @objc func openSettings() { panel.hide(); browser.show(.settings) }
 
     func applicationWillTerminate(_ n: Notification) {
+        panel.preview.closeWarm()
         browser.saveLayout()
         queue.close()   // a promise dies with the app: what waits on the clipboard is written out as ordinary data
     }

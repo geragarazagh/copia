@@ -25,6 +25,15 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private var textView: NSTextView?
     private var textScroll: NSScrollView?
     private var quickLook: QLPreviewView?
+    /// One Quick Look view for the app's whole life, kept in the preview's window and given each file in turn (his word
+    /// 2026-12-09: Space as fast as Finder's). A new view per Space spent ~0.5 s loading Quick Look's out-of-process
+    /// viewer and the grow showed the file's icon over it; the warm view shows a new file in under 70 ms (measured
+    /// 2026-12-09: a .txt after a .md drawn at the first shot). It is never closed and never taken out of its window,
+    /// so the 0.4 crash (a view closed twice, deactivated by leaving its window) cannot happen.
+    private var warm: QLPreviewView?
+    /// The grow and the shrink scale the live content (Quick Look's view included: its out-of-process layer follows
+    /// a transform on an ancestor's layer, measured 2026-12-09) instead of a picture of it.
+    private var live = false
     /// A video plays in AVKit's own view with the standard inline controls (play, the scrubber, time, volume), as
     /// Quick Look and QuickTime show it: Quick Look's compact view played a video but gave no scrubber (his review of
     /// 0.4, 2026-11-14).
@@ -83,9 +92,10 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         load(e)
         place(panelRect: panelRect, screen: screen, from: from)
         let start = startRect(from)
+        live = quickLook != nil
         snapshot()
         setBox(start, picture: true)
-        if host == nil { window?.alphaValue = 1; window?.orderFront(nil) }
+        if host == nil { window?.ignoresMouseEvents = false; window?.alphaValue = 1; window?.orderFront(nil) }
         let goal = finalRect
         ticker.run { [weak self] t in
             guard let self else { return false }
@@ -103,6 +113,7 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         ticker.stop()
         guard let to else { dismiss(); return }
         let from = box.frame, goal = startRect(to)
+        live = quickLook != nil
         snapshot()
         setBox(from, picture: true)
         if let w = window, w.isKeyWindow { panel?.window?.makeKey() }
@@ -124,7 +135,10 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         releaseQuickLook()
         releasePlayer()
         window?.orderOut(nil)
-        box.removeFromSuperview()
+        // The box stays in the window (the warm Quick Look view inside it must never leave its window); only a render
+        // host gives it back.
+        if host != nil { box.removeFromSuperview() }
+        live = false
         entry = nil
     }
 
@@ -136,8 +150,52 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private func releaseQuickLook() {
         guard let ql = quickLook else { return }
         quickLook = nil
+        if ql === warm { ql.isHidden = true; return }
         if ql.window != nil { ql.close() }
         ql.removeFromSuperview()
+    }
+
+    /// The warm view, made once inside the content (and so inside the window, which is made for it when needed).
+    private func warmView() -> QLPreviewView? {
+        if let warm { return warm }
+        if host == nil, window == nil { _ = makeWindow() }
+        if host == nil, box.superview == nil { window?.contentView?.addSubview(box) }
+        guard let ql = QLPreviewView(frame: NSRect(x: 0, y: 0, width: previewWidth, height: 420 - previewFooter), style: .compact) else { return nil }
+        ql.shouldCloseWithWindow = false
+        ql.isHidden = true
+        content.addSubview(ql)
+        warm = ql
+        return ql
+    }
+
+    /// The file a Space would show, given to the warm view ahead (the panel's selection moved): its window stays in
+    /// front, invisible and letting every click through, so Quick Look draws the file before Space is pressed.
+    func prepare(_ e: Entry?) {
+        guard !isOpen, host == nil else { return }
+        guard let e, let u = previewURL(e), !isMovie(u), let ql = warmView() else { return }
+        // At the size it opens at (idealHeight: 420 for a file), so its out-of-process content is laid out already: given
+        // the size only at Space, its background caught up two frames late (film of 2026-12-09).
+        ql.frame = NSRect(x: 0, y: 0, width: previewWidth, height: 420 - previewFooter)
+        if (ql.previewItem as? NSURL) as URL? != u { ql.previewItem = u as NSURL }
+        if let w = window, !w.isVisible {
+            if w.frame.width < 10 { w.setFrame(NSRect(x: 0, y: 0, width: previewWidth, height: 420), display: false) }
+            w.ignoresMouseEvents = true
+            w.alphaValue = 0
+            w.orderFront(nil)
+        }
+    }
+
+    /// The panel left: the invisible window goes too (nothing of Copia stays in front).
+    func unprepare() {
+        guard !isOpen, let w = window, w.isVisible, w.alphaValue == 0 else { return }
+        w.orderOut(nil)
+    }
+
+    /// At quit: the one place the warm view is closed.
+    func closeWarm() {
+        guard let ql = warm else { return }
+        warm = nil
+        if ql.window != nil { ql.close() }
     }
 
     private func releasePlayer() {
@@ -167,9 +225,25 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView { g.cornerRadius = corner }
         else { glass.layer?.cornerRadius = corner }
         picture.frame = local
+        if live && moving {
+            // Quick Look's live content at its final size, scaled into the box, under the picture of the footer:
+            // every frame is the real thing, smaller.
+            picture.isHidden = false
+            for v in [footLine, facts, revert] as [NSView] { v.alphaValue = 0 }
+            content.isHidden = false
+            // Frame at the box's size, bounds at the final size: AppKit scales the drawing, and every view inside (Quick
+            // Look's too) counts itself wholly visible. A sublayer transform instead left Quick Look drawing only the
+            // part AppKit thought was on screen (film of 2026-12-09: a lighter patch growing with the box).
+            content.frame = local
+            content.bounds = NSRect(origin: .zero, size: finalRect.size)
+            layoutContent()
+            content.layer?.cornerRadius = corner
+            return
+        }
+        for v in [footLine, facts, revert] as [NSView] { v.alphaValue = 1 }
         picture.isHidden = !moving
         content.isHidden = moving
-        if !moving { content.frame = local }
+        if !moving { content.frame = local; content.bounds = NSRect(origin: .zero, size: local.size); layoutContent() }
         content.layer?.cornerRadius = corner
         picture.wantsLayer = true
         picture.layer?.cornerRadius = corner
@@ -183,12 +257,18 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         content.frame = NSRect(origin: .zero, size: size)
         content.isHidden = false
         content.layoutSubtreeIfNeeded()
+        // Live (a file in the warm Quick Look view): the picture carries only what AppKit draws (the footer), Quick
+        // Look's own content shows through it live; AppKit leaves views it thinks are off-screen undrawn, and a scaled
+        // layer is such a view to it (measured 2026-12-09: the footer's label blank through the grow).
+        let qlWasHidden = warm?.isHidden ?? true
+        if live { warm?.isHidden = true }
+        defer { if live { warm?.isHidden = qlWasHidden } }
         let im = NSImage(size: size)
         if let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
             content.cacheDisplay(in: content.bounds, to: rep)
             im.addRepresentation(rep)
         }
-        if quickLook != nil || playerView != nil, let e = entry, let stand = standIn(e) {
+        if !live, quickLook != nil || playerView != nil, let e = entry, let stand = standIn(e) {
             im.lockFocusFlipped(true)
             let area = NSRect(x: 0, y: 0, width: size.width, height: size.height - previewFooter).insetBy(dx: 12, dy: 12)
             let a = stand.size.width / max(1, stand.size.height)
@@ -278,7 +358,7 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         releaseQuickLook()   // first, while Quick Look's view is still in its window
         releasePlayer()
         videoFrame = nil
-        for v in content.subviews { v.removeFromSuperview() }
+        for v in content.subviews where v !== warm { v.removeFromSuperview() }
         textView = nil; textScroll = nil; card = nil
         let size = NSSize(width: previewWidth, height: 400)
         content.frame = NSRect(origin: .zero, size: size)
@@ -316,10 +396,9 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
             videoFrame = (try? g.copyCGImage(at: .zero, actualTime: nil)).map { NSImage(cgImage: $0, size: .zero) }
             content.addSubview(pv)
             playerView = pv
-        } else if let u = previewURL(e), let ql = QLPreviewView(frame: NSRect(x: 0, y: 0, width: size.width, height: size.height - previewFooter), style: .compact) {
-            ql.previewItem = u as NSURL
-            ql.shouldCloseWithWindow = false
-            content.addSubview(ql)
+        } else if let u = previewURL(e), let ql = warmView() {
+            if (ql.previewItem as? NSURL) as URL? != u { ql.previewItem = u as NSURL }
+            ql.isHidden = false
             quickLook = ql
         }
         content.addSubview(footLine)

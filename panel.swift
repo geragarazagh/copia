@@ -357,6 +357,8 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             if !vis.contains(view.table.rect(ofRow: r)) { view.table.scrollRowToVisible(r) }
         }
         updateFacts()
+        // The file Space would show goes to the preview's warm Quick Look view now, so Space finds it drawn.
+        if !preview.isOpen, window?.isVisible == true, let c = sel.cursor ?? sel.order.last { preview.prepare(entry(c)) }
     }
 
     /// The rows' selection is drawn in the accent colour only while the list has the keys; with the caret in the
@@ -752,6 +754,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             pw?.animator().alphaValue = 0
         }, completionHandler: {
             self.preview.dismiss()
+            self.preview.unprepare()
             guard self.hiding else { return }   // ⌥⌘C again while it was leaving: it stays (and pastes nothing)
             w.orderOut(nil)
             w.alphaValue = 1

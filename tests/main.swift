@@ -10,6 +10,7 @@
 //                                   captured with screencapture -l; «motion» steps the leaving animation 20 × slower
 import AppKit
 import AVKit
+import Quartz
 import SQLite3
 import UniformTypeIdentifiers
 
@@ -1698,7 +1699,8 @@ func qlCrash() {
     func show() { pc.show(); _ = wait(0.1) { false } }
     func hide() { pc.hide(); _ = wait(0.25) { !pc.isVisible && pc.window?.isVisible != true } }
     for round in 0..<12 {
-        for id in [image, video] {
+        // ids[14]: two picture files, ids[15]: an audio file: the warm Quick Look view's own path (0.7).
+        for id in [image, video, ids[14], ids[15]] {
             show(); open(id); check(pc.preview.isOpen, "round \(round): the preview opened"); hide()           // the panel leaves with it open
             show(); open(id); pc.closePreview(); _ = wait(0.3) { false }; hide()                              // Esc first, then the panel
             show(); open(id); pc.move(1, extending: false); _ = wait(0.1) { false }; hide()                   // the arrows load another item
@@ -1719,6 +1721,46 @@ func qlCrash() {
     } else { check(false, "the video has a player") }
     hide()
     check(pc.preview.playerViewForTest == nil, "the player is let go when the panel leaves")
+}
+
+/// Memory with many files through the warm Quick Look view: Space, then the arrows over N different files (copies of
+/// a Markdown file, a PDF and a text file), the footprint read before and after, and again after a second pass.
+func qlMany(_ n: Int) {
+    let dir = tmpDir("qlmany"), files = dir.appendingPathComponent("files")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try? FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+    let src = "/Users/harazha/.local/share/clipboard/mock/previews/"
+    let kinds = ["readme.md", "doc.pdf", "notes.txt", "report.docx"]
+    let specs: [(Snapshot, Date)] = (0..<n).map { i in
+        let u = files.appendingPathComponent("f\(i)-" + kinds[i % kinds.count])
+        try? FileManager.default.copyItem(atPath: src + kinds[i % kinds.count], toPath: u.path)
+        return (Snapshot(items: [[Rep(type: furl, data: Data(u.absoluteString.utf8))]], source: "com.apple.finder"), Date().addingTimeInterval(Double(-i)))
+    }
+    let (st, _) = seeded(dir, specs)
+    func footprint() -> Double {
+        var info = task_vm_info_data_t(); var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) } }
+        return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : -1
+    }
+    let pc = PanelController(store: st, monitor: nil)
+    pc.show(); _ = wait(0.3) { false }
+    pc.mouseDown(row: pc.rows.firstIndex { if case .entry = $0 { return true }; return false }!, flags: [], clicks: 1)
+    let noPreview = ProcessInfo.processInfo.environment["QLMANY_NOPREVIEW"] != nil
+    if !noPreview { pc.togglePreview() }
+    _ = wait(0.5) { false }
+    let m0 = footprint()
+    var peaks: [Double] = []
+    for pass in 0..<2 {
+        // Each step in its own autorelease pool, as the app's event loop drains one per event (the harness's own loop
+        // never drains: 600 steps kept ~150 MB of autoreleased views alive, measured 2026-12-09).
+        for _ in 0..<(n - 1) { autoreleasepool { pc.move(pass == 0 ? 1 : -1, extending: false); _ = wait(0.03) { false } } }
+        _ = wait(1) { false }
+        peaks.append(footprint())
+    }
+    print(String(format: "footprint: %.0f MB at the first file, %.0f MB after %d files, %.0f MB after the way back", m0, peaks[0], n, peaks[1]))
+    check(noPreview || pc.preview.isOpen, "the preview stayed open over \(n) files")
+    check(peaks[1] - m0 < 150, "memory after \(2 * n) files within 150 MB of the start")
+    pc.closePreview(); _ = wait(0.3) { false }; pc.hide(); _ = wait(0.3) { false }
 }
 
 /// The panel on a real screen (the agents' own session): focus on opening, ⌘F, Esc step by step, Return, the place.
@@ -1992,6 +2034,79 @@ func previewShots(out: String, files: [String]) {
     pb.releaseGlobally()
 }
 
+/// Space on a file in the panel, filmed frame by frame (60 fps, time stepped by hand): the grow, the settled preview,
+/// the arrow to the next file, the close. FILES: one entry each, newest first. Only the test's own windows are shot.
+func spaceFilm(out: String, files: [String]) {
+    let dir = tmpDir("spacefilm")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    let specs = files.enumerated().reversed().map { (i, f) in
+        (Snapshot(items: [[Rep(type: furl, data: Data(URL(fileURLWithPath: f).absoluteString.utf8))]], source: "com.apple.finder"),
+         Date().addingTimeInterval(Double(-i * 60)))
+    }
+    let (st, _) = seeded(dir, specs)
+    let pc = PanelController(store: st, monitor: nil)
+    pc.show(); _ = wait(0.4) { false }
+    func shoot(_ name: String) {
+        let n = pc.preview.window?.windowNumber ?? 0
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        p.arguments = ["-x", "-o", "-l\(n)", out + "/" + name + ".png"]; try? p.run(); p.waitUntilExit()
+    }
+    func row(_ k: Int) -> Int? { pc.rows.indices.filter { if case .entry = pc.rows[$0] { return true }; return false }.dropFirst(k).first }
+    for (k, f) in files.enumerated() {
+        let name = (f as NSString).lastPathComponent
+        guard let r = row(k) else { continue }
+        Ticker.manual = false
+        pc.sel.clear(); pc.mouseDown(row: r, flags: [], clicks: 1)
+        _ = wait(0.4) { false }   // the person's hand from the click to Space
+        Ticker.manual = true
+        let t0 = Date()
+        pc.togglePreview()
+        for i in 0...16 { shoot(String(format: "%@-open-%02d", name, i)); Ticker.advance(1.0 / 60) }
+        print(name, "open filmed in", Int(Date().timeIntervalSince(t0) * 1000), "ms")
+        pc.closePreview()
+        for i in 0...9 { shoot(String(format: "%@-close-%02d", name, i)); Ticker.advance(1.0 / 60) }
+        Ticker.manual = false
+        _ = wait(0.3) { false }
+    }
+    // Arrows with the preview open: the next file shows in place.
+    if let r0 = row(0), let r1 = row(1) {
+        pc.sel.clear(); pc.mouseDown(row: r0, flags: [], clicks: 1); _ = wait(0.3) { false }
+        pc.togglePreview(); _ = wait(0.5) { false }
+        pc.sel.clear(); pc.mouseDown(row: r1, flags: [], clicks: 1); pc.selectionChanged()
+        for i in 0..<4 { shoot(String(format: "arrow-%02d", i)) }
+        pc.closePreview(); _ = wait(0.3) { false }
+    }
+    pc.hide(); _ = wait(0.4) { false }
+}
+
+/// Space on files in real time (the app's own Ticker, no stepping), for a recorder outside filming this process's
+/// windows: for each file the row is clicked, ~0.6 s later Space, held 1.2 s, closed; «SPACE <unix ms> <name>» printed at
+/// each Space, so the frames can be matched to it. Starts after 2 s, so the recorder is running.
+func spaceLive(files: [String]) {
+    let dir = tmpDir("spacelive")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let specs = files.enumerated().reversed().map { (i, f) in
+        (Snapshot(items: [[Rep(type: furl, data: Data(URL(fileURLWithPath: f).absoluteString.utf8))]], source: "com.apple.finder"),
+         Date().addingTimeInterval(Double(-i * 60)))
+    }
+    let (st, _) = seeded(dir, specs)
+    let pc = PanelController(store: st, monitor: nil)
+    pc.show(); _ = wait(2) { false }
+    func row(_ k: Int) -> Int? { pc.rows.indices.filter { if case .entry = pc.rows[$0] { return true }; return false }.dropFirst(k).first }
+    for (k, f) in files.enumerated() {
+        guard let r = row(k) else { continue }
+        pc.sel.clear(); pc.mouseDown(row: r, flags: [], clicks: 1)
+        _ = wait(0.6) { false }
+        print("SPACE", Int64(Date().timeIntervalSince1970 * 1000), (f as NSString).lastPathComponent); fflush(stdout)
+        pc.togglePreview()
+        _ = wait(1.2) { false }
+        pc.closePreview()
+        _ = wait(0.5) { false }
+    }
+    pc.hide(); _ = wait(0.5) { false }
+}
+
 /// Return and Quick Pick paste for real (paste.swift): run in the agents' own session (cs) with TextEdit open on an empty
 /// plain-text file in front (./test cs opens it). The panel opens over it, Return pastes the first row into TextEdit, ⌘2
 /// the second row in sight, ⌘Return a rich text as plain text; TextEdit's text is read back through Accessibility. The
@@ -2076,6 +2191,8 @@ case "write" where argv.count >= 3:   // another app copying: TEXT on the genera
     it.setString(argv[2], forType: .string)
     if argv.count > 3 { it.setString("<b>\(argv[2])</b>", forType: .html) }
     pb.writeObjects([it]); exit(0)
+case "qlcrash": qlCrash(); finish("qlcrash")
+case "qlmany" where argv.count >= 3: qlMany(Int(argv[2]) ?? 300); finish("qlmany")
 case "screen": qlCrash(); panelOnScreen(); shelfOnScreen(); finish("screen")
 case "pastelive": pasteOnScreen(); finish("pastelive")
 case "readtiff" where argv.count == 3:   // copy's helper: another process asking for the TIFF
@@ -2086,6 +2203,8 @@ case "seed" where argv.count == 3:   // the mockup's content into a data folder,
     let lpb = NSPasteboard(name: .init("com.geragaraza.copia.test.\(getpid())"))
     _ = seeded(URL(fileURLWithPath: argv[2]), mockSpecs() + linkSpecs(lpb).map { ($0.0, $0.1.addingTimeInterval(-86400)) })
     lpb.releaseGlobally(); exit(0)
+case "spacelive" where argv.count >= 3: spaceLive(files: Array(argv[2...])); exit(0)
+case "spacefilm" where argv.count >= 4: spaceFilm(out: argv[2], files: Array(argv[3...])); exit(0)
 case "previews" where argv.count >= 4: previewShots(out: argv[2], files: Array(argv[3...])); exit(0)
 case "render" where argv.count >= 5: render(app: argv[2], theme: argv[3], out: argv[4], mode: argv.count > 5 ? argv[5] : "")
 default:
