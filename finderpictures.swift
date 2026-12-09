@@ -16,7 +16,7 @@ import QuickLookThumbnailing
 import UniformTypeIdentifiers
 
 /// Used from the main thread only (no actor annotation, so apps with and without strict concurrency take the file as is).
-final class FinderPictures: @unchecked Sendable {
+final class FinderPictures: @unchecked Sendable {   // safe: touched on the main thread only (above)
     static let shared = FinderPictures()
 
     enum Style {

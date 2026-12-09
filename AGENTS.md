@@ -5,7 +5,8 @@ Offline macOS clipboard manager in plain Swift + AppKit + SQLite WAL (`~/.local/
 ## Architecture
 
 - `main.swift` — entry point, `--login`, `--open-at-login`, `--paste-to`, single-instance guard, calls `runCopiaCLI`.
-- `cli.swift` — `copia-cli` (`list`, `search`, `get`, `copy`, `status`, `--version`, `--help`) with `answersForItself()` guard and concealed-item protection.
+- `cli.swift` — `copia-cli`: everything the window does (history: list, search, get, copy, paste, edit, revert, reveal, open, delete, deleted, restore, erase; windows: show, hide, window, close-window, queue; every setting: key, position, order, keep, login, allow-paste; status, start, stop, update). History and settings are written to the database as the window writes them; the running app is asked through a 0600 request file in the data folder plus an empty distributed notification (`App.listenForCLI` in app.swift). Concealed items hidden unless `--include-concealed`.
+- `finderpictures.swift` — a file's picture as Finder draws it (Quick Look thumbnails in icon mode, the file's icon until and unless one comes). One file kept in step across the author's apps: change it here and in each copy.
 - `store.swift` — SQLite WAL store (`copia.sqlite`, `0700`/`0600`) with `entries`, `reps` (`ON DELETE CASCADE`), `originals`, `settings`, content-addressed `images/` & `blobs/`.
 - `model.swift`, `capture.swift`, `link.swift` — pasteboard snapshots, deduplication (`contentKey`), offline link cards (`com.apple.linkpresentation.metadata`), zero-network guarantee.
 - `copy.swift`, `paste.swift` — one-write multi-paste (`writeObjects`), concealed/host-only preservation, `CGEventPostToPid` + `--paste-to PID` fresh-process TCC helper.

@@ -143,6 +143,9 @@ final class ContentController: NSViewController {
         items?.didResize()
     }
 
+    /// Settings changed from outside the window (copia-cli): the pane shows them again.
+    func refreshSettings() { settings?.refresh() }
+
     func setStatus(_ s: NSAttributedString) {
         let p = NSMutableParagraphStyle(); p.alignment = .center; p.lineBreakMode = .byTruncatingTail
         let m = NSMutableAttributedString(attributedString: s)

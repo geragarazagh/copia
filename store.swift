@@ -41,6 +41,8 @@ final class Store {
         // in small steps instead of rewriting the whole file (ClipBook's SQLiteHistoryStore does the same).
         try exec("PRAGMA auto_vacuum = INCREMENTAL")
         try exec("PRAGMA journal_mode = WAL")
+        // copia-cli writes the same database while the app runs: a writer waits for the other instead of failing.
+        try exec("PRAGMA busy_timeout = 3000")
         try exec("PRAGMA synchronous = NORMAL")
         try exec("PRAGMA foreign_keys = ON")
         try exec("PRAGMA journal_size_limit = 4194304")

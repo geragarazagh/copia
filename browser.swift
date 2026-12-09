@@ -701,6 +701,9 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         }
     }
 
+    /// Settings or history changed from outside (copia-cli): Settings shows them again.
+    func settingsChanged() { content.refreshSettings() }
+
     /// The panel shows the same store: it reads it again after a change made here.
     var panelReload: () -> Void = {}
 

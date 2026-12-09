@@ -44,15 +44,16 @@ defaults read /Applications/Copia.app/Contents/Info CFBundleShortVersionString
    copia-cli copy 42
    copia-cli copy 45 43 41 --plain
    ```
-5. **Check status**:
+5. **Check status and every setting**:
    ```sh
    copia-cli status --json
    ```
+6. **Everything else the window does** (`copia-cli --help` lists it): `paste ID...` into the app in front, `delete`, `restore`, `erase ... --yes`, `edit ID TEXT`, `revert ID`, `show`, `window [PANE]`, `queue`, `key ...`, `position`, `order`, `keep`, `login`, `start`, `stop`, `update`. Destructive commands (`erase`, `delete --all`, a shorter `keep`) need `--yes`: ask the user first.
 
 ## Security rules
 
 - Never pass `--include-concealed` unless the user explicitly asks to retrieve a password or concealed secret.
-- Do not modify `~/.local/share/copia/copia.sqlite` directly while `Copia.app` is running; use `copia-cli` for copy/touch actions and read-only SQLite queries only if needed.
+- Do not modify `~/.local/share/copia/copia.sqlite` directly; every change goes through `copia-cli`, which tells the running app.
 
 ## Rebuilding from source
 

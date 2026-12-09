@@ -43,6 +43,9 @@ nonisolated(unsafe) var updater: Updater?
 let openedByPerson = !CommandLine.arguments.contains { ["--background", "--login", "--trial", "--show", "--browser", "--data",
                                                        "--quit-after", "--display", "--queue"].contains($0) }
 
+/// The wake-up `copia-cli` posts after writing a request (cli.swift, App.listenForCLI).
+let copiaCLINote = Notification.Name("com.geragaraza.copia.cli")
+
 final class App: NSObject, NSApplicationDelegate {
     let store: Store
     let monitor = Monitor()
@@ -142,6 +145,7 @@ final class App: NSObject, NSApplicationDelegate {
             }
         }
         if !trial { monitor.start() }
+        listenForCLI()
         if trial { listenForTrialMouse() }
 
         hotKeyAction = { [weak self] in self?.panel.toggle() }
@@ -296,6 +300,84 @@ final class App: NSObject, NSApplicationDelegate {
                     usleep(1000)
                 }
             }
+        }
+    }
+
+    // MARK: copia-cli
+
+    /// What `copia-cli` asks of the running app (cli.swift): it writes a request file into the history's folder (0700,
+    /// so only this user's own processes can, never a sandboxed app) and posts a distributed notification with nothing
+    /// in it, which only wakes the app to read the folder; any app could post the notification, none can make it do
+    /// anything. The answer goes into a reply file beside the request, then the request is removed (the CLI waits for
+    /// that). Settings and history changes are made by the CLI in the database itself, as the window makes them; the
+    /// app is asked to read them again («reload»).
+    private func listenForCLI() {
+        DistributedNotificationCenter.default().addObserver(forName: copiaCLINote, object: nil, queue: .main) { [weak self] _ in
+            self?.answerCLI()
+        }
+        answerCLI()   // a request left from before a launch (`start` then a command)
+    }
+
+    private func answerCLI() {
+        let fm = FileManager.default
+        for f in (try? fm.contentsOfDirectory(atPath: store.dir.path)) ?? [] where f.hasPrefix("cli-request.") {
+            let u = store.dir.appendingPathComponent(f)
+            guard let text = try? String(contentsOf: u, encoding: .utf8) else { continue }
+            let reply = runCLIRequest(text.split(separator: "\n").map(String.init))
+            try? reply.write(to: store.dir.appendingPathComponent("cli-reply." + f.dropFirst("cli-request.".count)), atomically: true, encoding: .utf8)
+            try? fm.removeItem(at: u)
+        }
+    }
+
+    /// One request: its first line the command, the rest its arguments. Returns the reply's text.
+    private func runCLIRequest(_ a: [String]) -> String {
+        switch a.first ?? "" {
+        case "reload":
+            if !trial { unregisterHotKey(); registerHotKey() }
+            panel.keys = store.keys
+            browser.settingsChanged()
+            panel.reload()
+            if browser.isVisible { browser.reload() }
+            return "ok"
+        case "show": browser.window?.isVisible == true ? browser.window?.orderOut(nil) : (); panel.show(); return "ok"
+        case "hide": panel.hide(); return "ok"
+        case "window":
+            panel.hide(); browser.show(a.count > 1 ? Pane(rawValue: a[1]) : .all)
+            NSApp.activate(ignoringOtherApps: true)
+            return "ok"
+        case "close-window": browser.window?.close(); return "ok"
+        case "queue":
+            switch a.count > 1 ? a[1] : "toggle" {
+            case "open": if !queue.isOpen { shelf.open() }
+            case "close": if queue.isOpen { shelf.close() }
+            default: shelf.toggle()
+            }
+            return queue.isOpen ? "open" : "closed"
+        case "paste":
+            let plain = a.contains("--plain")
+            let picked = a.dropFirst().compactMap { Int64($0) }.compactMap(store.entry)
+            guard !picked.isEmpty else { return "error: nothing to paste" }
+            if plain {
+                let own = Copia.writePlain(Copia.plainText(picked, store: store), concealed: picked.contains(where: \.concealed)); monitor.ownCount = own
+            } else {
+                let own = Copia.write(picked.map { ($0, store.reps($0.id)) }, store: store).count; monitor.ownCount = own
+            }
+            store.touch(picked.map(\.id))
+            panel.reload()
+            guard paster.allowed() else { return "error: Paste into Apps is off: copied only (copia-cli allow-paste)" }
+            paster.paste(into: NSWorkspace.shared.frontmostApplication)
+            return "ok"
+        case "allow-paste":
+            if paster.allowed() { return "on" }
+            explainPasting(again: true)
+            return "asked"
+        case "state":
+            return "pasteIntoApps=\(paster.allowed() ? "on" : "off")\nqueue=\(queue.isOpen ? "open" : "closed")\nqueueItems=\(queue.isOpen ? queue.left : 0)"
+        case "update": updater?.check(); return "ok"
+        case "quit":
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { NSApp.terminate(nil) }
+            return "ok"
+        default: return "error: unknown request"
         }
     }
 
