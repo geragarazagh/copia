@@ -459,7 +459,9 @@ final class DeckCard: NSView {
     private let text = NSTextField(wrappingLabelWithString: "")
     private let facts = NSTextField(labelWithString: "")
     private var fills = false
+    private var thumbWatch: NSObjectProtocol?
     override var isFlipped: Bool { true }
+    deinit { if let thumbWatch { NotificationCenter.default.removeObserver(thumbWatch) } }
 
     init(_ e: Entry?, store: Store) {
         super.init(frame: NSRect(origin: .zero, size: deckCard))
@@ -494,6 +496,11 @@ final class DeckCard: NSView {
             text.isHidden = true
         case .files:
             picture.image = Thumbs.shared.thumb(e, store: store, side: 48)
+            // Quick Look's picture of the file comes a moment later (Thumbs.finderThumbs).
+            thumbWatch = NotificationCenter.default.addObserver(forName: Thumbs.ready, object: nil, queue: .main) { [weak self, weak store] n in
+                guard let self, let store, n.userInfo?["id"] as? Int64 == e.id else { return }
+                self.picture.image = Thumbs.shared.thumb(e, store: store, side: 48)
+            }
             text.stringValue = shownTitle(e)
             text.alignment = .center
             text.maximumNumberOfLines = 2

@@ -1086,6 +1086,35 @@ func memoryAndSizingTests() {
     }
     check(Thumbs.shared.cacheCount <= Thumbs.maxCache, "Thumbs cache bounded at \(Thumbs.shared.cacheCount) <= \(Thumbs.maxCache)")
 
+    // A copied file gets Quick Look's picture of it at every size, the panel's rows too (his word 2026-12-08: no blank
+    // page where macOS can show the file); a file Quick Look has no picture of keeps its icon and nothing is posted.
+    let pdfURL = dir.appendingPathComponent("page.pdf")
+    var box = CGRect(x: 0, y: 0, width: 300, height: 400)
+    if let ctx = CGContext(pdfURL as CFURL, mediaBox: &box, nil) {
+        ctx.beginPDFPage(nil)
+        ctx.setFillColor(CGColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1)); ctx.fill(CGRect(x: 20, y: 20, width: 260, height: 360))
+        ctx.endPDFPage(); ctx.closePDF()
+    }
+    let odd = dir.appendingPathComponent("blob.zzqq"); try? Data([1, 2, 3]).write(to: odd)
+    func fileEntry(_ u: URL, id: Int64) -> Entry {
+        var e = list[0]; e.id = id; e.kind = .files; e.count = 1; e.title = u.lastPathComponent; e.text = u.lastPathComponent
+        e.thumb = u.path; return e
+    }
+    for side in [16, 40, 48, 128] as [CGFloat] {
+        var posted = Set<Int64>()
+        let obs = NotificationCenter.default.addObserver(forName: Thumbs.ready, object: nil, queue: .main) { n in
+            if let id = n.userInfo?["id"] as? Int64 { posted.insert(id) }
+        }
+        let pdfE = fileEntry(pdfURL, id: 90_000 + Int64(side)), oddE = fileEntry(odd, id: 91_000 + Int64(side))
+        let first = Thumbs.shared.thumb(pdfE, store: st, side: side)
+        _ = Thumbs.shared.thumb(oddE, store: st, side: side)
+        check(wait(5) { posted.contains(pdfE.id) }, "Quick Look picture of a PDF arrives at \(Int(side)) pt")
+        check(Thumbs.shared.thumb(pdfE, store: st, side: side) !== first, "the PDF's picture replaces its icon at \(Int(side)) pt")
+        _ = wait(1) { false }
+        check(!posted.contains(oddE.id), "an unknown file keeps its icon at \(Int(side)) pt")
+        NotificationCenter.default.removeObserver(obs)
+    }
+
     // Resizable window sizing invariants across screen sizes (13" Air, 16" Pro, 1024x768, 800x600).
     let screens: [(String, NSRect)] = [
         ("16-inch", NSRect(x: 0, y: 70, width: 1728, height: 1010)),
