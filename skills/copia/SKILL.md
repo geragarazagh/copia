@@ -2,7 +2,7 @@
 name: copia
 description: "Lists, searches, inspects, and copies items from Copia's offline macOS clipboard history via copia-cli or its SQLite store. Use when retrieving recently copied text, URLs, images, or files on a Mac with Copia installed, or customizing Copia."
 license: MIT
-compatibility: "macOS 13 or later (Apple Silicon) with Copia installed (brew install geragarazagh/tap/copia or /Applications/Copia.app)."
+compatibility: "Apple silicon Mac with Copia installed (brew install geragarazagh/tap/copia or /Applications/Copia.app)."
 ---
 
 # Copia

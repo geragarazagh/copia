@@ -8,7 +8,7 @@ Clipboard manager for Mac. Keeps every copy and pastes several at once or one by
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/scene-after.webp"><img src="docs/scene-after-light.webp" width="830" alt="After Return: the four lines pasted into TextEdit as one text, in the order picked"></picture>
 
-Apple silicon, macOS 13 or later.
+Apple silicon.
 
 ## Install
 
