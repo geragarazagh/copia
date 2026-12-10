@@ -10,6 +10,11 @@
 // - A link selected on a page (WebKit, Chromium, Telegram's hidden links) writes public.html holding one <a href>
 //   whose text is the whole selection; Telegram's plain text is then «text (address)».
 // - Notes writes public.url-name equal to the address itself: that is no title.
+// Whose icon it is (measured 2026-12-10 with LPMetadataProvider and his own Safari copies): LinkPresentation's, not
+// the tab's. It takes the page's apple-touch-icon before any rel=icon, never an SVG favicon (vite.dev, astro.build,
+// htmx.org, lit.dev, gleam.run: SVG only, icon nil, no address either), and an archive Safari made before its fetch
+// ended («isIncomplete», geragaraza.com 17:51) holds the icons' addresses with no bytes. Copia shows exactly that:
+// what Messages and Notes would show for the same copy; a page's own icon is the page's apple-touch-icon.
 import AppKit
 import LinkPresentation
 import UniformTypeIdentifiers
@@ -27,7 +32,8 @@ extension NSPasteboard.PasteboardType {
 }
 
 /// The link one pasteboard item carries, or nil when the item is not a link: either its plain text is one web
-/// address (titled by the metadata, else by public.url-name), or its HTML is one link and nothing else.
+/// address (titled by the metadata, else by public.url-name), or one address without its scheme (bareAddress), or
+/// its HTML is one link and nothing else.
 func linkInfo(_ reps: [Rep], plain: String) -> LinkInfo? {
     func str(_ t: String) -> String? {
         reps.first { $0.type == t }?.data.flatMap { String(data: $0, encoding: .utf8) }?
@@ -44,7 +50,10 @@ func linkInfo(_ reps: [Rep], plain: String) -> LinkInfo? {
         if let t = info.title, t.isEmpty || sameAddress(t, one) { info.title = nil }
         return info
     }
-    guard let h = str(NSPasteboard.PasteboardType.html.rawValue), let (href, text) = soleLink(h), !text.isEmpty else { return nil }
+    // A page's link comes first: its own href, not the detector's guess from its text.
+    guard let h = str(NSPasteboard.PasteboardType.html.rawValue), let (href, text) = soleLink(h), !text.isEmpty else {
+        return bareAddress(one).map { LinkInfo(url: $0) }
+    }
     // The plain text must be that link's text (WebKit, Chromium) or Telegram's «text (address)»: a copy whose
     // plain text says something else is a text that happens to carry a link.
     guard one == text || one == "\(text) (\(href))" else { return nil }
@@ -55,6 +64,21 @@ func isWebAddress(_ s: String) -> Bool {
     guard !s.isEmpty, !s.contains(where: \.isWhitespace), let u = URL(string: s), let sc = u.scheme?.lowercased(),
           ["http", "https"].contains(sc), u.host != nil else { return false }
     return true
+}
+
+/// A web address written without its scheme, as Safari's address bar copies a site it shows by its host alone
+/// («music.youtube.com»: only public.utf8-plain-text, no public.url and no metadata; his copy 2026-12-10), as people
+/// type them, and as Notes, Messages and Mail underline them: Apple's own link detector decides, so a file name
+/// («README.md», «Copia.app», «notes.zip») stays text exactly where those apps leave it plain. The whole text must
+/// be that one address; the address it opens is the detector's (https://…), while a paste still gives the text.
+func bareAddress(_ s: String) -> String? {
+    guard !s.isEmpty, s.count <= 2048, !s.contains(where: \.isWhitespace), !s.contains("://"),
+          let d = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
+    let all = NSRange(s.startIndex..., in: s)
+    let found = d.matches(in: s, range: all)
+    guard found.count == 1, found[0].range == all, let u = found[0].url, let sc = u.scheme?.lowercased(),
+          ["http", "https"].contains(sc), u.host != nil else { return nil }
+    return u.absoluteString
 }
 
 /// «https://www.github.com/» and «github.com» are the same address as a title: no title at all.

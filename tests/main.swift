@@ -1651,6 +1651,30 @@ func linkTests() {
           "a link whose text is its address: no title")
     check(sameAddress("https://www.github.com/", "github.com") && !sameAddress("github.com/a", "github.com"), "sameAddress")
 
+    // Safari's address bar showing a site by its host (his copy 2026-12-10): plain text alone, read by Apple's own
+    // link detector. The address opens; the paste stays the text.
+    let bare = prepare(readBack(fixture("safari-bare-host"), pb), dir: dir)!.0
+    check(bare.kind == .link && bare.text == "music.youtube.com" && bare.address == "https://music.youtube.com",
+          "bare host from Safari: a link to https://music.youtube.com (\(bare.kind), \(bare.address))")
+    check(bare.thumb == nil && bare.picture == nil, "bare host: no pictures carried, none made up")
+    for s in ["geragaraza.com", "github.com/foo", "ru.wikipedia.org/wiki/Москва", "www.apple.com"] {
+        check(linkInfo([Rep(type: str, data: Data(s.utf8))], plain: s)?.url.hasPrefix("https://") == true, "bare address \(s): a link")
+    }
+    for s in ["README.md", "Copia.app", "notes.zip", "main.swift", "1.1.1.1", "v1.2.3", "user@mail.com", "apple.com.",
+              "e.g.", "see apple.com", "localhost:8080", "ftp://example.com"] {
+        check(linkInfo([Rep(type: str, data: Data(s.utf8))], plain: s) == nil, "\(s): text, as Notes leaves it")
+    }
+
+    // His own Safari copies 2026-12-10: /apps/ carried its apple-touch-icon (LinkPresentation's pick, not the tab's
+    // SVG favicon); the site's root, copied before Safari's fetch ended, carried the icons' addresses with no bytes.
+    let apps = prepare(readBack(fixture("safari-address-apps"), pb), dir: dir)!.0
+    let appsIcon = apps.thumb.flatMap { NSImage(contentsOf: dir.appendingPathComponent($0)) }
+    check(apps.kind == .link && apps.title == "Apps by Herman Harazha" && appsIcon?.representations.first?.pixelsWide == 180,
+          "apps page: title and its 180 px apple-touch-icon (\(apps.title), \(apps.thumb ?? "none"))")
+    let root = prepare(readBack(fixture("safari-address-incomplete"), pb), dir: dir)!.0
+    check(root.kind == .link && root.title == "Herman Harazha" && root.thumb == nil,
+          "incomplete archive: the title, no icon and nothing fetched (\(root.title), \(root.thumb ?? "none"))")
+
     // Apple's link card for a link that carried a picture, at Apple's own size; none for one without.
     let card = linkCard(bar, store: st)
     check(card != nil && card!.intrinsicContentSize.width == 350 && card!.intrinsicContentSize.height > 200,
