@@ -1134,9 +1134,7 @@ func memoryAndSizingTests() {
             check(minS.height >= 52 + SettingsView.columnHeight, "\(name): min height fits Settings whole (\(minS.height))")
         }
     }
-    // Toolbar repair keeps fixed start and required items; maxSidebarWidth never overflows window width.
-    let rep = BrowserController.repairedToolbar([.share, .toggleSidebar, .search])
-    check(Array(rep.prefix(2)) == BrowserController.fixedToolbarItems && rep.contains(.view) && rep.contains(.sortBy), "repairedToolbar keeps fixed start and View/Sort By")
+    // maxSidebarWidth never overflows window width.
     let sideAtMin = BrowserController.maxSidebarWidth(windowWidth: 832, contentMin: 632, perSidebar: 0.33)
     check(sideAtMin == BrowserController.sidebarMin, "sidebar capped at min when window is at minimum (\(sideAtMin))")
     let sideWide = BrowserController.maxSidebarWidth(windowWidth: 1400, contentMin: 632, perSidebar: 0.33)
@@ -1962,8 +1960,22 @@ func panelOnScreen() {
     pb.releaseGlobally()
 
     // The big window at its smallest shows Settings whole, with no scroll bar (his recording 2026-11-15 ~17:00).
+    // The toolbar is one fixed set (his word 2026-12-10): a bar customised under 0.7 (Delete and Quick Look added,
+    // Share dropped) does not come back, and neither Customize Toolbar… nor the display-mode right-click is offered.
+    let old: [String: Any] = ["TB Item Identifiers": ["NSToolbarToggleSidebarItem", "NSToolbarSidebarTrackingSeparatorItemIdentifier",
+                                                      "view", "sort", "delete", "quicklook", "search"], "TB Display Mode": 2]
+    if let d = try? PropertyListSerialization.data(fromPropertyList: old, format: .binary, options: 0) {
+        st.setSetting("browser.toolbar", d.base64EncodedString())
+    }
     let b = BrowserController(store: st, monitor: nil)
     b.show(.settings); _ = wait(0.4) { false }
+    if let tb = b.toolbar {
+        check(tb.items.map(\.itemIdentifier) == BrowserController.toolbarItems, "the fixed toolbar: \(tb.items.map(\.itemIdentifier.rawValue))")
+        check(!tb.allowsUserCustomization, "no Customize Toolbar…")
+        if #available(macOS 15.0, *) { check(!tb.allowsDisplayModeCustomization, "no Icon and Text / Text Only") }
+        check(tb.displayMode == .iconOnly, "icons only")
+        check(st.setting("browser.toolbar") == nil, "the old saved bar is dropped")
+    } else { check(false, "the big window has a toolbar") }
     if let w = b.window {
         w.setContentSize(w.contentMinSize); _ = wait(0.3) { false }
         func find(_ v: NSView) -> SettingsView? { (v as? SettingsView) ?? v.subviews.lazy.compactMap(find).first }

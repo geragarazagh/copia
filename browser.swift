@@ -1,7 +1,8 @@
 // The big window (his word 2026-11-14: opening the app or ⌘, shows the whole history «как файлы», like Finder's views,
 // keeping only what a clipboard needs). A sidebar by kind, then Recently Deleted and Settings; three views of the same
-// items: Icons ⌘1, List ⌘2, Gallery ⌘4; Sort By; Show View Options ⌘J; Finder's own toolbar mechanism (NSToolbar
-// customization, its right-click with Icon and Text / Icon Only / Text Only). The same store and the same verbs as the
+// items: Icons ⌘1, List ⌘2, Gallery ⌘4; Sort By; Show View Options ⌘J; one fixed toolbar as Finder's (Sidebar · title
+// · View · Sort By · Share · Search) with no Customize Toolbar… and no Icon and Text / Text Only right-click (his word
+// 2026-12-10, dev/rules.md section 3: the set is decided once, not by each user). The same store and the same verbs as the
 // panel: ⌘C copies the selection in pick order in one write, ⌘⌫ moves it to Recently Deleted, ⌘Z brings it back, Space
 // is Quick Look (Apple's own panel, which zooms out of the item's picture), a double click copies.
 //
@@ -147,8 +148,6 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     private(set) var contentMin: CGFloat = IconsView.width(columns: 5, iconSize: 64)
     private(set) var minHeight: CGFloat = 52 + SettingsView.columnHeight
     private var perSidebar: CGFloat = 0
-    private var measuredBar: [NSToolbarItem.Identifier] = []
-    private var repairing = false
     private var remeasuring = false
     private lazy var sizer = BrowserSizer(owner: self)
 
@@ -253,17 +252,17 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         w.contentViewController = split
         let tb = NSToolbar(identifier: "browser")
         tb.delegate = self
-        tb.allowsUserCustomization = true
+        // Fixed set: no Customize Toolbar…, no display-mode right-click (macOS 15+ splits the two switches; before 15
+        // display modes follow allowsUserCustomization). Nothing saved is read back, so the items of the old
+        // customisable bar (Delete, Quick Look; the stored «browser.toolbar» of 0.7 and earlier) cannot return.
+        tb.allowsUserCustomization = false
+        if #available(macOS 15.0, *) { tb.allowsDisplayModeCustomization = false }
         tb.autosavesConfiguration = false
         tb.displayMode = .iconOnly
-        if let d = store.setting("browser.toolbar").flatMap({ Data(base64Encoded: $0) }),
-           let c = try? PropertyListSerialization.propertyList(from: d, format: nil) as? [String: Any] {
-            tb.setConfiguration(c)
-        }
+        store.removeSetting("browser.toolbar")
         w.toolbar = tb
         toolbar = tb
         window = w
-        repairBar()
         applyMinimum()
         let activeScreen = screen ?? w.screen ?? NSScreen.main
         let vis = activeScreen?.visibleFrame ?? v
@@ -335,18 +334,12 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     }
 
     /// Measures the real toolbar off-screen and applies the resulting minimum clamped to the current screen.
-    /// Waits while Customize Toolbar… is open so the window does not jump under a drag.
-    func applyMinimum(sheetClosed: Bool = false) {
+    func applyMinimum() {
         guard let w = window else { return }
         defer { fitSidebar() }
         let need = sizer.measure()
-        measuredBar = w.toolbar?.items.map(\.itemIdentifier) ?? []
         let v = (w.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let (_, minSize) = Self.windowSizing(visibleFrame: v, measuredContentMin: need.content, barHeight: need.barHeight)
-        if !sheetClosed, w.toolbar?.customizationPaletteIsRunning == true,
-           minSize.width > w.frame.width + 0.5 || minSize.height > w.frame.height + 0.5 {
-            return   // windowDidEndSheet applies it
-        }
         contentMin = max(200, minSize.width - Self.sidebarMin)
         perSidebar = need.perSidebar
         minHeight = minSize.height
@@ -376,16 +369,13 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         if f != w.frame { w.setFrame(f, display: w.isVisible) }
     }
 
-    /// The window's size, sidebar, toolbar set and display mode, into the store (nothing in ~/Library/Preferences).
+    /// The window's size and sidebar, into the store (nothing in ~/Library/Preferences).
     func saveLayout() {
         guard let w = window else { return }
         store.setSetting("browser.frame", NSStringFromRect(w.frame))
         if let side = split.splitViewItems.first {
             store.setSetting("browser.sidebarHidden", side.isCollapsed ? "1" : "0")
             if !side.isCollapsed { store.setSetting("browser.sidebar", String(Double(side.viewController.view.frame.width))) }
-        }
-        if let tb = toolbar, let d = try? PropertyListSerialization.data(fromPropertyList: tb.configuration, format: .binary, options: 0) {
-            store.setSetting("browser.toolbar", d.base64EncodedString())
         }
     }
 
@@ -396,7 +386,6 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     }
     func windowDidResize(_ n: Notification) { fitSidebar(); content.relayout() }
     func windowDidChangeScreen(_ n: Notification) { applyMinimum() }
-    func windowDidEndSheet(_ n: Notification) { repairBar(); applyMinimum(sheetClosed: true); relayoutBar() }
 
     private func settleBarSoon() {
         guard !remeasuring else { return }
@@ -404,7 +393,6 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.remeasuring = false
-            self.repairBar()
             self.applyMinimum()
             self.relayoutBar()
         }
@@ -880,11 +868,10 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     func validateToolbar() {
         for it in toolbar?.items ?? [] {
             switch it.itemIdentifier {
-            case .delete, .quickLook: it.isEnabled = pane != .settings && !order.isEmpty
             case .share: it.isEnabled = pane != .settings && pane != .deleted && !order.isEmpty
             default: break
             }
-            if #available(macOS 15.0, *), [.view, .sortBy, .share, .delete, .quickLook, .search].contains(it.itemIdentifier) {
+            if #available(macOS 15.0, *), [.view, .sortBy, .share, .search].contains(it.itemIdentifier) {
                 it.isHidden = pane == .settings
             } else if [.view, .sortBy, .search].contains(it.itemIdentifier) {
                 it.isEnabled = pane != .settings
@@ -949,58 +936,15 @@ final class BrowserWindow: NSWindow, QLPreviewPanelDataSource, QLPreviewPanelDel
 }
 
 extension NSToolbarItem.Identifier {
-    static let view = Self("view"), sortBy = Self("sort"), share = Self("share"), delete = Self("delete")
-    static let quickLook = Self("quicklook"), search = Self("search")
+    static let view = Self("view"), sortBy = Self("sort"), share = Self("share"), search = Self("search")
 }
 
 extension BrowserController: NSToolbarDelegate, NSSharingServicePickerToolbarItemDelegate, NSSearchFieldDelegate {
-    static let fixedToolbarItems: [NSToolbarItem.Identifier] = [.toggleSidebar, .sidebarTrackingSeparator]
+    /// The one set (his word 2026-12-10): Sidebar · title · View · Sort By · Share · Search, as Finder's.
+    static let toolbarItems: [NSToolbarItem.Identifier] = [.toggleSidebar, .sidebarTrackingSeparator, .view, .sortBy, .flexibleSpace, .share, .search]
 
-    func toolbarDefaultItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] {
-        Self.fixedToolbarItems + [.view, .sortBy, .flexibleSpace, .share, .search]
-    }
-
-    /// Sidebar button, tracking separator, View and Sort By stay in the toolbar whatever is customised.
-    func toolbarImmovableItemIdentifiers(_ t: NSToolbar) -> Set<NSToolbarItem.Identifier> {
-        Set(Self.fixedToolbarItems + [.view, .sortBy])
-    }
-
-    func toolbar(_ t: NSToolbar, itemIdentifier: NSToolbarItem.Identifier, canBeInsertedAt index: Int) -> Bool {
-        if let i = Self.fixedToolbarItems.firstIndex(of: itemIdentifier) { return index == i }
-        return index == NSNotFound || index >= Self.fixedToolbarItems.count
-    }
-
-    /// Keeps the fixed start (sidebar button + tracking separator) and required items (View, Sort By) after it.
-    static func repairedToolbar(_ ids: [NSToolbarItem.Identifier]) -> [NSToolbarItem.Identifier] {
-        var rest = ids.filter { !fixedToolbarItems.contains($0) }
-        if !rest.contains(.view) { rest.insert(.view, at: 0) }
-        if !rest.contains(.sortBy) {
-            let after = rest.firstIndex(of: .view).map { $0 + 1 } ?? 0
-            rest.insert(.sortBy, at: after)
-        }
-        return fixedToolbarItems + rest
-    }
-
-    func repairBar() {
-        guard let tb = toolbar, !tb.customizationPaletteIsRunning else { return }
-        let ids = tb.items.map(\.itemIdentifier), good = Self.repairedToolbar(ids)
-        guard ids != good else { return }
-        repairing = true
-        defer { repairing = false }
-        var k = 0
-        while k < good.count {
-            let now = tb.items.map(\.itemIdentifier)
-            if k < now.count && now[k] == good[k] { k += 1; continue }
-            if let j = now.indices.dropFirst(k).first(where: { now[$0] == good[k] }) { tb.removeItem(at: j) }
-            tb.insertItem(withItemIdentifier: good[k], at: k)
-            k += 1
-        }
-        while tb.items.count > good.count { tb.removeItem(at: tb.items.count - 1) }
-    }
-
-    func toolbarAllowedItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] {
-        Self.fixedToolbarItems + [.view, .sortBy, .share, .delete, .quickLook, .search, .space, .flexibleSpace]
-    }
+    func toolbarDefaultItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] { Self.toolbarItems }
+    func toolbarAllowedItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] { Self.toolbarItems }
 
     func toolbar(_ t: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         switch id {
@@ -1026,20 +970,6 @@ extension BrowserController: NSToolbarDelegate, NSSharingServicePickerToolbarIte
             it.delegate = self
             it.autovalidates = false
             return it
-        case .delete:
-            let it = NSToolbarItem(itemIdentifier: id)
-            it.image = NSImage(systemSymbolName: "trash", accessibilityDescription: L("Delete"))
-            it.label = L("Delete"); it.paletteLabel = L("Delete")
-            it.target = self; it.action = #selector(moveToRecentlyDeleted(_:))
-            it.autovalidates = false
-            return it
-        case .quickLook:
-            let it = NSToolbarItem(itemIdentifier: id)
-            it.image = NSImage(systemSymbolName: "eye", accessibilityDescription: L("Quick Look"))
-            it.label = L("Quick Look"); it.paletteLabel = L("Quick Look")
-            it.target = self; it.action = #selector(quickLook(_:))
-            it.autovalidates = false
-            return it
         case .search:
             let it = NSSearchToolbarItem(itemIdentifier: id)
             it.label = L("Search"); it.paletteLabel = L("Search")
@@ -1057,16 +987,7 @@ extension BrowserController: NSToolbarDelegate, NSSharingServicePickerToolbarIte
 
     func toolbarWillAddItem(_ n: Notification) {
         validateToolbar()
-        if !repairing, (n.object as? NSToolbar) === toolbar { settleBarSoon() }
-    }
-
-    func toolbarDidRemoveItem(_ n: Notification) {
-        if let item = n.userInfo?["item"] as? NSToolbarItem, item.itemIdentifier == .search {
-            searchItem?.searchField.stringValue = ""
-            if !query.isEmpty { query = ""; reload() }
-            searchItem = nil
-        }
-        if !repairing, (n.object as? NSToolbar) === toolbar { settleBarSoon() }
+        if (n.object as? NSToolbar) === toolbar { settleBarSoon() }
     }
 
     func items(for item: NSSharingServicePickerToolbarItem) -> [Any] { shareItems() }

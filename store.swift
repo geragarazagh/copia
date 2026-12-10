@@ -380,6 +380,10 @@ final class Store {
         run("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", [key, value])
     }
 
+    func removeSetting(_ key: String) {
+        run("DELETE FROM settings WHERE key = ?", [key])
+    }
+
     // MARK: SQLite plumbing
 
     struct StoreError: Error { let message: String }

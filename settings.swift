@@ -613,8 +613,7 @@ func makeMainMenu(settings: Selector, target: AnyObject) -> NSMenu {
         sortItem, .separator(),
         it(L("Quick Look"), #selector(BrowserController.quickLook(_:)), "y"), .separator(),
         it(L("Show Sidebar"), #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),
-        it(L("Hide Toolbar"), #selector(NSWindow.toggleToolbarShown(_:)), "t", [.command, .option]),
-        it(L("Customize Toolbar…"), #selector(NSWindow.runToolbarCustomizationPalette(_:))), .separator(),
+        it(L("Hide Toolbar"), #selector(NSWindow.toggleToolbarShown(_:)), "t", [.command, .option]), .separator(),
         it(L("Show View Options"), #selector(BrowserController.showViewOptions(_:)), "j"),
     ])
     sub(L("Window"), [
