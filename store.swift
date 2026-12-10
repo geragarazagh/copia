@@ -127,16 +127,18 @@ final class Store {
     /// same text copied from Safari after Notes comes back with Safari's rich text); an edit's original stays.
     @discardableResult
     func add(_ e: Entry, _ items: [[Rep]]) -> Int64 {
-        let found = e.key.flatMap { k in query("SELECT id, digest FROM entries WHERE ckey = ? ORDER BY copied DESC LIMIT 1", [k],
-                                                { (int($0, 0), colText($0, 1) ?? "") }).first }
-            ?? query("SELECT id, digest FROM entries WHERE digest = ? ORDER BY copied DESC LIMIT 1", [e.digest], { (int($0, 0), colText($0, 1) ?? "") }).first
+        let row = { (s: OpaquePointer) in (int(s, 0), colText(s, 1) ?? "", colText(s, 2) ?? "") }
+        let found = e.key.flatMap { k in query("SELECT id, digest, kind FROM entries WHERE ckey = ? ORDER BY copied DESC LIMIT 1", [k], row).first }
+            ?? query("SELECT id, digest, kind FROM entries WHERE digest = ? ORDER BY copied DESC LIMIT 1", [e.digest], row).first
         let ch = e.charCount
         let folded = Data(fold(e.searchable(shownTitle(e))))
-        if let (id, digest) = found {
+        if let (id, digest, kind) = found {
             run("BEGIN")
             run("UPDATE entries SET copied = ?, app = COALESCE(?, app), deleted = NULL WHERE id = ?",
                 [e.copied.timeIntervalSince1970, e.app, id])
-            if digest != e.digest {
+            // The same bytes read anew by a newer Copia may be another kind (a bare address an older one kept as text
+            // is a link now): copied again, it takes what it is today.
+            if digest != e.digest || kind != e.kind.rawValue {
                 run("DELETE FROM reps WHERE entry = ?", [id])
                 insertReps(id, items)
                 run("""

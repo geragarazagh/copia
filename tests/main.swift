@@ -1657,6 +1657,15 @@ func linkTests() {
     check(bare.kind == .link && bare.text == "music.youtube.com" && bare.address == "https://music.youtube.com",
           "bare host from Safari: a link to https://music.youtube.com (\(bare.kind), \(bare.address))")
     check(bare.thumb == nil && bare.picture == nil, "bare host: no pictures carried, none made up")
+    // Kept as text by an older Copia, the same copy made again becomes the link it is now, in the same entry.
+    let (bareNew, bareItems) = prepare(readBack(fixture("safari-bare-host"), pb), dir: dir)!
+    var bareOld = bareNew; bareOld.kind = .text; bareOld.title = "music.youtube.com"; bareOld.url = nil
+    let oldId = st.add(bareOld, bareItems)
+    let newId = st.add(bareNew, bareItems)
+    let again = st.entries().first { $0.id == newId }
+    check(oldId == newId && again?.kind == .link && again?.address == "https://music.youtube.com",
+          "a bare host kept as text, copied again: the same entry, now a link (\(String(describing: again?.kind)))")
+    st.erase([newId])
     for s in ["geragaraza.com", "github.com/foo", "ru.wikipedia.org/wiki/Москва", "www.apple.com"] {
         check(linkInfo([Rep(type: str, data: Data(s.utf8))], plain: s)?.url.hasPrefix("https://") == true, "bare address \(s): a link")
     }
