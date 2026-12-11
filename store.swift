@@ -139,11 +139,14 @@ final class Store {
             // The same bytes read anew by a newer Copia may be another kind (a bare address an older one kept as text
             // is a link now): copied again, it takes what it is today.
             if digest != e.digest || kind != e.kind.rawValue {
+                // A link copied again without pictures keeps those it had (an icon fetched for it, icons.swift).
+                let keep = kind == Kind.link.rawValue && e.kind == .link
+                let thumb = keep ? "COALESCE(?, thumb)" : "?", picture = keep ? "COALESCE(?, picture)" : "?"
                 run("DELETE FROM reps WHERE entry = ?", [id])
                 insertReps(id, items)
                 run("""
-                    UPDATE entries SET kind = ?, title = ?, text = ?, bytes = ?, count = ?, width = ?, height = ?, thumb = ?,
-                    digest = ?, concealed = ?, url = ?, picture = ?, ckey = ?, chars = ? WHERE id = ?
+                    UPDATE entries SET kind = ?, title = ?, text = ?, bytes = ?, count = ?, width = ?, height = ?, thumb = \(thumb),
+                    digest = ?, concealed = ?, url = ?, picture = \(picture), ckey = ?, chars = ? WHERE id = ?
                     """, [e.kind.rawValue, e.title, e.text, e.bytes, e.count, e.width, e.height, e.thumb, e.digest,
                           e.concealed ? 1 : 0, e.url, e.picture, e.key, ch, id])
                 run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)", [id, folded])
@@ -316,6 +319,13 @@ final class Store {
         run("BEGIN")
         for id in ids { run("DELETE FROM entries WHERE id = ?", [id]) }
         run("COMMIT")
+    }
+
+    /// A link's icon fetched after the copy (icons.swift): taken only while the entry is still a link with none, so a
+    /// newer copy's own icon is never replaced. True when the entry took it.
+    func setIcon(_ id: Int64, _ file: String) -> Bool {
+        run("UPDATE entries SET thumb = ? WHERE id = ? AND kind = 'link' AND thumb IS NULL", [file, id])
+        return sqlite3_changes(db) > 0
     }
 
     // MARK: editing (the Space preview)

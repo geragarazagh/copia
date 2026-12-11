@@ -1,0 +1,325 @@
+// The icon Safari shows in its tab for a copied link, fetched by Copia itself when the copy carried none (his word
+// 2026-12-11, replacing «no network call per link» of 2026-11-14: a convenience call is fine, nothing about the person
+// or the content is sent). Safari's archive keeps the first say (link.swift): only a link whose copy brought no icon
+// bytes comes here: an archive Safari wrote before its fetch ended, a page whose only favicon is an SVG (which
+// LinkPresentation never takes), a bare host copied as text, a link copied from any other app.
+//
+// What goes out, and nothing else: a plain GET of one page's HTML, read only up to </head>, then a plain GET of the one
+// icon file it declares (or /favicon.ico). An ephemeral session: no cookies sent or kept, no cache, no credentials, no
+// referrer, no header of Copia's own, a 5 s limit per request, never on the main thread; once per page or site in a run
+// of the app, and the icon kept with the entry in Copia's own store, so an entry never asks twice.
+//
+// Which page is read: the copied page itself only when the copy says a browser already loaded it (it carries
+// LinkPresentation's archive, as Safari's address bar writes); any other copied address gives only its site's front
+// page. A link pasted in a chat or a mail may be a one-time sign-in or reset link that a GET would spend, and a page
+// the person never opened is not announced to its site.
+//
+// Which icon Safari picks for a tab (measured 2026-12-11 in his Safari's own Favicon Cache against the pages' HTML):
+// a rel=icon, never the apple-touch-icon; the first declared whose size is unsaid or at least 32 px (youtube.com:
+// the unsized favicon.ico before a 32 px PNG; music.youtube.com: the 32 px PNG after a 16 px favicon.ico;
+// geragaraza.com: the 32 px favicon.ico before an unsized SVG); an SVG when that is what comes first (geragaraza.com's
+// per-page apps.svg, github.com's favicon.svg); «alternate icon» passed over for the plain one (github.com); with no
+// rel=icon at all, /favicon.ico. GitHub's dark octocat is chosen by the page's script, which Copia does not run.
+import AppKit
+import UniformTypeIdentifiers
+import WebKit
+
+/// One icon a page declares with <link rel=… href=…>.
+struct DeclaredIcon: Equatable {
+    var url: URL
+    var size: Int?          // the largest of its «sizes», nil when unsaid or «any»
+    var alternate: Bool     // rel="alternate icon": a fallback for browsers without the plain one
+    var media: String?
+}
+
+/// The page whose head is read for a link's icon: the page itself when a browser already loaded it (`pageLoaded`), or
+/// when it is a site's front page anyway; otherwise the site's front page. nil for anything but http(s) with a host.
+func iconPage(_ address: String, pageLoaded: Bool) -> URL? {
+    guard var c = URLComponents(string: address), let sc = c.scheme?.lowercased(), ["http", "https"].contains(sc),
+          let host = c.host, !host.isEmpty else { return nil }
+    c.fragment = nil
+    c.user = nil; c.password = nil
+    let front = (c.path.isEmpty || c.path == "/") && c.query == nil
+    if !pageLoaded && !front { c.path = "/"; c.query = nil }
+    if c.path.isEmpty { c.path = "/" }
+    return c.url
+}
+
+/// The icons a page's head declares for a tab (rel tokens holding «icon» itself: not apple-touch-icon, mask-icon or
+/// fluid-icon), in the page's order, addresses resolved against <base href> and the page.
+func declaredIcons(_ html: String, page: URL) -> [DeclaredIcon] {
+    guard let tag = try? NSRegularExpression(pattern: "<(link|base)\\b([^>]*)>", options: .caseInsensitive),
+          let attr = try? NSRegularExpression(pattern: "([a-zA-Z-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))")
+    else { return [] }
+    var base = page
+    var out: [DeclaredIcon] = []
+    for m in tag.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+        guard let nr = Range(m.range(at: 1), in: html), let ar = Range(m.range(at: 2), in: html) else { continue }
+        let a = String(html[ar])
+        var attrs: [String: String] = [:]
+        for am in attr.matches(in: a, range: NSRange(a.startIndex..., in: a)) {
+            guard let kr = Range(am.range(at: 1), in: a),
+                  let vr = (2...4).lazy.compactMap({ Range(am.range(at: $0), in: a) }).first else { continue }
+            attrs[a[kr].lowercased()] = String(a[vr])
+        }
+        guard let href = attrs["href"].map({ unescapeAttr($0).trimmingCharacters(in: .whitespacesAndNewlines) }),
+              !href.isEmpty else { continue }
+        if html[nr].lowercased() == "base" {
+            if out.isEmpty, let b = URL(string: href, relativeTo: page)?.absoluteURL { base = b }
+            continue
+        }
+        let rel = (attrs["rel"] ?? "").lowercased().split(whereSeparator: \.isWhitespace)
+        guard rel.contains("icon"), let u = URL(string: href, relativeTo: base)?.absoluteURL,
+              let sc = u.scheme?.lowercased(), ["http", "https"].contains(sc) else { continue }
+        let sizes = (attrs["sizes"] ?? "").lowercased().split(whereSeparator: \.isWhitespace)
+            .compactMap { $0.split(separator: "x").first.flatMap { Int($0) } }
+        out.append(DeclaredIcon(url: u, size: sizes.max(), alternate: rel.contains("alternate"), media: attrs["media"]))
+    }
+    return out
+}
+
+private func unescapeAttr(_ s: String) -> String {
+    s.replacingOccurrences(of: "&amp;", with: "&").replacingOccurrences(of: "&quot;", with: "\"")
+        .replacingOccurrences(of: "&#39;", with: "'")
+}
+
+/// The icons to try, Safari's pick first (see the head of this file), then the rest in the page's order, then
+/// /favicon.ico of the site the page ended on. `dark`: the Mac's appearance, for icons declared per colour scheme.
+func iconChoices(_ declared: [DeclaredIcon], page: URL, dark: Bool) -> [URL] {
+    let scheme = dark ? "dark" : "light", other = dark ? "light" : "dark"
+    var all = declared.filter { d in
+        guard let m = d.media?.lowercased().replacingOccurrences(of: " ", with: "") else { return true }
+        return !m.contains("prefers-color-scheme:\(other)") || m.contains("prefers-color-scheme:\(scheme)")
+    }
+    if all.contains(where: { !$0.alternate }) { all = all.filter { !$0.alternate } + all.filter(\.alternate) }
+    // Those big enough for a tab in the page's order, then the smaller ones largest first.
+    let fit = { (d: DeclaredIcon) in (d.size ?? 32) >= 32 }
+    var urls = all.filter(fit).map(\.url) + all.filter { !fit($0) }.sorted { ($0.size ?? 0) > ($1.size ?? 0) }.map(\.url)
+    var c = URLComponents(); c.scheme = page.scheme; c.host = page.host; c.port = page.port; c.path = "/favicon.ico"
+    if let ico = c.url, !urls.contains(ico) { urls.append(ico) }
+    var seen = Set<URL>()
+    return urls.filter { seen.insert($0).inserted }
+}
+
+/// A fetched raster icon as a PNG of at most `px` pixels a side: its largest picture (a favicon.ico holds several).
+/// nil for anything ImageIO does not read as a picture (an SVG goes to drawSVG, an HTML error page goes nowhere).
+func iconPNG(_ d: Data, px: Int = 256) -> Data? {
+    guard let src = CGImageSourceCreateWithData(d as CFData, nil), CGImageSourceGetCount(src) > 0 else { return nil }
+    var best = 0, bestW = 0
+    for i in 0..<CGImageSourceGetCount(src) {
+        let p = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any]
+        let w = (p?[kCGImagePropertyPixelWidth] as? Int) ?? 0
+        if w > bestW { best = i; bestW = w }
+    }
+    guard bestW > 0, let cg = CGImageSourceCreateThumbnailAtIndex(src, best, [
+        kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: min(px, bestW),
+        kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) else { return nil }
+    return png(cg)
+}
+
+/// An SVG file: its start names it (an XML prolog or a comment may come first).
+func isSVG(_ d: Data) -> Bool {
+    String(decoding: d.prefix(2048), as: UTF8.self).range(of: "<svg", options: .caseInsensitive) != nil
+}
+
+/// An SVG icon as a PNG of `px` pixels a side, drawn by WebKit, the engine that draws it in Safari's tab. AppKit's own
+/// SVG support (NSImage, macOS 14+) skips an SVG's <style>, so astro.build's mark, coloured by CSS and by
+/// prefers-color-scheme inside the file, came out as its gradient alone (measured 2026-12-11); WebKit draws it whole
+/// on macOS 13 too. The file is shown as an <img> of a page with no address, which WebKit draws as browsers draw any
+/// favicon: no script, nothing loaded from anywhere; scripts are off besides, and the page's data is kept nowhere.
+/// The picture's transparency comes from two shots, over white and over black: a pixel of colour c and opacity a is
+/// a·c + (1 − a) over white and a·c over black, so a = 1 − (white − black) and the premultiplied colour is the black
+/// shot itself; exact, and with WebKit's public calls only.
+@MainActor
+func drawSVG(_ d: Data, dark: Bool, px: Int = 256) async -> Data? {
+    let page = SVGPage(px: px, dark: dark)
+    let svg = d.base64EncodedString()
+    guard let white = await page.shot(svg, over: "#fff"), let black = await page.shot(svg, over: "#000") else { return nil }
+    guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+    let info = CGImageAlphaInfo.premultipliedLast.rawValue, n = px * px * 4
+    func pixels(_ img: CGImage) -> [UInt8]? {
+        var buf = [UInt8](repeating: 0, count: n)
+        let ok = buf.withUnsafeMutableBytes { p -> Bool in
+            guard let ctx = CGContext(data: p.baseAddress, width: px, height: px, bitsPerComponent: 8, bytesPerRow: px * 4,
+                                      space: space, bitmapInfo: info) else { return false }
+            ctx.interpolationQuality = .high
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: px, height: px))
+            return true
+        }
+        return ok ? buf : nil
+    }
+    guard let w = pixels(white), let b = pixels(black) else { return nil }
+    var out = [UInt8](repeating: 0, count: n)
+    for i in stride(from: 0, to: n, by: 4) {
+        let diff = (Int(w[i]) - Int(b[i]) + Int(w[i + 1]) - Int(b[i + 1]) + Int(w[i + 2]) - Int(b[i + 2])) / 3
+        let a = UInt8(max(0, min(255, 255 - diff)))
+        out[i] = min(b[i], a); out[i + 1] = min(b[i + 1], a); out[i + 2] = min(b[i + 2], a); out[i + 3] = a
+    }
+    guard out.contains(where: { $0 != 0 }) else { return nil }   // nothing drawn: not an SVG WebKit could read
+    let image = out.withUnsafeMutableBytes { p in
+        CGContext(data: p.baseAddress, width: px, height: px, bitsPerComponent: 8, bytesPerRow: px * 4, space: space, bitmapInfo: info)?.makeImage()
+    }
+    return image.flatMap(png)
+}
+
+/// One windowless web view that shows an SVG as an image and takes its picture.
+@MainActor
+private final class SVGPage: NSObject, WKNavigationDelegate {
+    let px: Int, dark: Bool
+    private let view: WKWebView
+    private var loaded: ((Bool) -> Void)?
+
+    init(px: Int, dark: Bool) {
+        self.px = px; self.dark = dark
+        let c = WKWebViewConfiguration()
+        c.websiteDataStore = .nonPersistent()
+        c.defaultWebpagePreferences.allowsContentJavaScript = false
+        view = WKWebView(frame: NSRect(x: 0, y: 0, width: px, height: px), configuration: c)
+        super.init()
+        view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        view.navigationDelegate = self
+    }
+
+    func shot(_ svgBase64: String, over bg: String) async -> CGImage? {
+        let scheme = dark ? "dark" : "light"
+        let html = """
+            <!doctype html><html><head><meta name="color-scheme" content="\(scheme)"><style>html,body{margin:0;background:\(bg)}\
+            img{display:block;width:\(px)px;height:\(px)px;object-fit:contain}</style></head>\
+            <body><img src="data:image/svg+xml;base64,\(svgBase64)"></body></html>
+            """
+        let ok = await withCheckedContinuation { (k: CheckedContinuation<Bool, Never>) in
+            var once = false
+            let finish = { (r: Bool) in if !once { once = true; k.resume(returning: r) } }
+            loaded = finish
+            view.loadHTMLString(html, baseURL: nil)
+            // A web content process that never answers must not hold the icon forever.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { finish(false) }
+        }
+        guard ok else { return nil }
+        return await withCheckedContinuation { (k: CheckedContinuation<CGImage?, Never>) in
+            let sc = WKSnapshotConfiguration()
+            sc.rect = NSRect(x: 0, y: 0, width: px, height: px)
+            view.takeSnapshot(with: sc) { img, _ in
+                k.resume(returning: img?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+            }
+        }
+    }
+
+    func webView(_ w: WKWebView, didFinish n: WKNavigation!) { loaded?(true); loaded = nil }
+    func webView(_ w: WKWebView, didFail n: WKNavigation!, withError e: Error) { loaded?(false); loaded = nil }
+    func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) { loaded?(false); loaded = nil }
+    func webViewWebContentProcessDidTerminate(_ w: WKWebView) { loaded?(false); loaded = nil }
+}
+
+private func png(_ cg: CGImage) -> Data? {
+    let out = NSMutableData()
+    guard let dst = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else { return nil }
+    CGImageDestinationAddImage(dst, cg, nil)
+    return CGImageDestinationFinalize(dst) ? out as Data : nil
+}
+
+/// Fetches links' icons for the app, one request chain per page or site at a time; everything here runs on the main
+/// thread but the requests and the decoding.
+final class SiteIcons {
+    static let shared = SiteIcons()
+    /// Set by the app (never in a trial, a test or the command line): until then nothing is fetched.
+    var store: Store?
+    /// An entry took its icon: its pictures are drawn again.
+    var changed: ((Int64) -> Void)?
+
+    private var tried = Set<Int64>()                 // entries asked for in this run, whatever came of it
+    private var known: [URL: String?] = [:]           // page or site → the icon file, or nil: none found
+    private var waiting: [URL: [Int64]] = [:]         // fetches on their way and the entries waiting for each
+
+    let session: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.httpCookieAcceptPolicy = .never
+        c.httpShouldSetCookies = false
+        c.httpCookieStorage = nil
+        c.urlCredentialStorage = nil
+        c.urlCache = nil
+        c.requestCachePolicy = .reloadIgnoringLocalCacheData
+        c.timeoutIntervalForRequest = 5
+        c.timeoutIntervalForResource = 10
+        c.httpMaximumConnectionsPerHost = 2
+        // CFNetwork would send the person's own languages: one fixed value says nothing about them.
+        c.httpAdditionalHeaders = ["Accept-Language": "en"]
+        return URLSession(configuration: c)
+    }()
+
+    /// A link entry without an icon gets one when its site has one; asked again for the same entry, nothing happens.
+    func want(_ e: Entry) {
+        guard self === SiteIcons.shared, let store, e.kind == .link, e.thumb == nil, tried.insert(e.id).inserted else { return }
+        let loaded = store.reps(e.id).first?.contains { $0.type == NSPasteboard.PasteboardType.linkMetadata.rawValue } == true
+        guard let page = iconPage(e.address, pageLoaded: loaded) else { return }
+        if let found = known[page] {
+            if let f = found { take(f, for: [e.id]) }
+            return
+        }
+        if let w = waiting[page] { waiting[page] = w + [e.id]; return }
+        waiting[page] = [e.id]
+        let dir = store.dir, session = session
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        Task.detached(priority: .utility) {
+            let file = await fetchIcon(page: page, dark: dark, dir: dir, session: session)
+            DispatchQueue.main.async { SiteIcons.shared.fetched(page, file) }
+        }
+    }
+
+    private func fetched(_ page: URL, _ file: String?) {
+        known[page] = .some(file)
+        let ids = waiting.removeValue(forKey: page) ?? []
+        if let file { take(file, for: ids) }
+    }
+
+    private func take(_ file: String, for ids: [Int64]) {
+        guard let store else { return }
+        for id in ids where store.setIcon(id, file) { changed?(id) }
+    }
+}
+
+/// Up to `limit` bytes of a GET, or fewer when `enough` says the rest is not needed; nil on a failed request, an
+/// answer other than 2xx, or more than `limit` where the whole is needed.
+private func get(_ url: URL, accept: String, limit: Int, session: URLSession,
+                 enough: ((Data) -> Bool)? = nil) async -> (Data, URL)? {
+    var req = URLRequest(url: url)
+    req.setValue(accept, forHTTPHeaderField: "Accept")
+    guard let (bytes, resp) = try? await session.bytes(for: req), let h = resp as? HTTPURLResponse,
+          (200..<300).contains(h.statusCode) else { return nil }
+    var d = Data()
+    do {
+        for try await b in bytes {
+            d.append(b)
+            if d.count % 4096 == 0, enough?(d) == true { break }
+            if d.count >= limit { if enough == nil { return nil }; break }
+        }
+    } catch { return nil }
+    return (d, h.url ?? url)
+}
+
+/// The icon of one page or site as an image file in the store's folder (link.swift's keepPicture), or nil.
+func fetchIcon(page: URL, dark: Bool, dir: URL, session: URLSession) async -> String? {
+    let headEnd = { (d: Data) -> Bool in
+        let s = String(decoding: d, as: UTF8.self)
+        return s.range(of: "</head", options: .caseInsensitive) != nil || s.range(of: "<body", options: .caseInsensitive) != nil
+    }
+    var declared: [DeclaredIcon] = [], landed = page
+    if let (html, at) = await get(page, accept: "text/html", limit: 512 * 1024, session: session, enough: headEnd) {
+        landed = at
+        var s = String(decoding: html, as: UTF8.self)
+        if let r = s.range(of: "<body", options: .caseInsensitive) { s = String(s[..<r.lowerBound]) }
+        declared = declaredIcons(s, page: at)
+    }
+    for u in iconChoices(declared, page: landed, dark: dark).prefix(4) {
+        guard let (d, _) = await get(u, accept: "image/*", limit: 1024 * 1024, session: session) else { continue }
+        let raster = iconPNG(d)
+        var drawn: Data?
+        if raster == nil, isSVG(d) { drawn = await drawSVG(d, dark: dark) }
+        guard let p = raster ?? drawn, let name = keepPicture(p, dir: dir) else { continue }
+        // Touched, so the hourly purge (which spares files younger than ten minutes) cannot take a file that was
+        // already there, unnamed, a moment before the entry names it.
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: dir.appendingPathComponent(name).path)
+        return name
+    }
+    return nil
+}

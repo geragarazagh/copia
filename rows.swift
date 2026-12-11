@@ -320,12 +320,15 @@ final class Thumbs {
         case .text where s >= 48: return page(e.text.isEmpty && e.hasText ? store.textPrefix(e.id, limit: 900) : e.text, side: s)
         case .text: return icon(.plainText, s)
         case .link:
-            // What the copying app carried (link.swift): the site's icon in a row, the page's picture where there is
-            // room for it (the big window's icons and gallery); neither carried: the system's link icon.
+            // What the copying app carried (link.swift) or Copia fetched (icons.swift): the site's icon in a row, the
+            // page's picture where there is room for it (the big window's icons and gallery); neither: the system's link icon.
             let files = s >= 48 ? [e.picture, e.thumb] : [e.thumb, e.picture]
             for f in files.compactMap({ $0 }) {
                 if let cg = picture(store.dir.appendingPathComponent(f), px: px) { return rounded(NSImage(cgImage: cg, size: .zero), side: s) }
             }
+            // No icon carried: the one Safari shows in its tab is fetched (icons.swift) and drawn when it comes; an
+            // older entry asks the first time it is shown.
+            if e.thumb == nil { SiteIcons.shared.want(e) }
             return icon(UTType("com.apple.web-internet-location") ?? .url, s)
         case .color:
             let (r, g, b) = rgb(e.title) ?? (128, 128, 128)

@@ -2,6 +2,8 @@
 //   copia-tests unit                 selection, facts, store, delete/undo, search speed, the paste folder
 //   clip-tests capture              the monitor on a private named pasteboard
 //   clip-tests links                link titles and pictures from real Safari copies (tests/links), network denied
+//   copia-tests icons                link icons fetched from a local stand-in site (tests/iconserver.py): Safari's pick, what is sent
+//   copia-tests icons-live OUT       the icons of real sites (youtube, music.youtube, geragaraza, github, SVG-only sites) into OUT
 //   clip-tests copy                 the one-write copy on a private named pasteboard: items and types, order, files
 //   clip-tests general              capture and copy on the GENERAL pasteboard, his content saved before and put back
 //                                   after (run outside Claude's command sandbox: inside it, file URLs after the first
@@ -1713,6 +1715,224 @@ func linkTests() {
     check(o2.entries().first { $0.id == oid }?.url == "https://github.com/", "a version 1 store gains the link columns")
 }
 
+// MARK: link icons fetched (icons.swift), against a local stand-in for web sites (tests/iconserver.py)
+
+/// A 1 px-per-unit PNG of one colour, `w` pixels wide.
+func dot(_ w: Int, _ rgb: (CGFloat, CGFloat, CGFloat)) -> Data {
+    let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: w, bitsPerSample: 8, samplesPerPixel: 4,
+                             hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: r)
+    NSColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: w, height: w).fill()
+    NSGraphicsContext.restoreGraphicsState()
+    return r.representation(using: .png, properties: [:])!
+}
+/// The colour in the middle of a PNG file of the store, as 0-255 RGB.
+func middle(_ u: URL) -> (Int, Int, Int)? {
+    guard let src = CGImageSourceCreateWithURL(u as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+    var px = [UInt8](repeating: 0, count: 4)
+    guard let ctx = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                              space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    ctx.interpolationQuality = .none
+    ctx.draw(img, in: CGRect(x: -img.width / 2, y: -img.height / 2, width: img.width, height: img.height))
+    return (Int(px[0]), Int(px[1]), Int(px[2]))
+}
+
+func iconTests() {
+    // Safari's pick from the heads of the real sites, as measured in his Favicon Cache 2026-12-11.
+    func pick(_ head: String, _ page: String, dark: Bool = false) -> String {
+        let u = URL(string: page)!
+        return iconChoices(declaredIcons(head, page: u), page: u, dark: dark).first?.absoluteString ?? "none"
+    }
+    check(pick("""
+        <link rel="shortcut icon" href="https://www.youtube.com/s/desktop/x/img/favicon.ico" type="image/x-icon">
+        <link rel="icon" href="https://www.youtube.com/s/desktop/x/img/favicon_32x32.png" sizes="32x32">
+        <link rel="icon" href="https://www.youtube.com/s/desktop/x/img/favicon_144x144.png" sizes="144x144">
+        """, "https://www.youtube.com/") == "https://www.youtube.com/s/desktop/x/img/favicon.ico", "youtube.com: the unsized favicon.ico first")
+    check(pick("""
+        <base href="/"><link rel="icon" href="https://music.youtube.com/favicon.ico" sizes="16x16" type="image/x-icon">
+        <link rel="icon" href="https://music.youtube.com/img/favicon_32.png" sizes="32x32" type="image/png">
+        <link rel="icon" href="https://music.youtube.com/img/favicon_48.png" sizes="48x48" type="image/png">
+        """, "https://music.youtube.com/") == "https://music.youtube.com/img/favicon_32.png", "music.youtube.com: the 32 px PNG, not the 16 px ico")
+    check(pick("""
+        <link rel="icon" href="/favicon.ico" sizes="32x32"><link rel="icon" href="/favicon.svg" type="image/svg+xml">
+        <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+        """, "https://geragaraza.com/") == "https://geragaraza.com/favicon.ico", "geragaraza.com: the 32 px favicon.ico")
+    check(pick("""
+        <link rel="icon" href="/assets/favicons/apps.svg?v=1" type="image/svg+xml"><link rel="apple-touch-icon" href="/assets/touch/apps.png?v=1">
+        """, "https://geragaraza.com/apps/") == "https://geragaraza.com/assets/favicons/apps.svg?v=1", "geragaraza.com/apps/: its own SVG, not the touch icon")
+    check(pick("""
+        <link rel="fluid-icon" href="https://github.com/fluidicon.png"><link rel="mask-icon" href="https://github.githubassets.com/p.svg">
+        <link rel="alternate icon" type="image/png" href="https://github.githubassets.com/favicons/favicon.png">
+        <link rel="icon" type="image/svg+xml" href="https://github.githubassets.com/favicons/favicon.svg">
+        """, "https://github.com/") == "https://github.githubassets.com/favicons/favicon.svg", "github.com: the plain icon over the alternate")
+    check(pick("<title>x</title>", "https://example.com/a/b") == "https://example.com/favicon.ico", "no icon declared: /favicon.ico")
+    check(pick("<link rel=apple-touch-icon href=/t.png>", "https://example.com/") == "https://example.com/favicon.ico", "a touch icon alone is not a tab icon")
+    let schemes = "<link rel=icon href=/l.png media=\"(prefers-color-scheme: light)\"><link rel=icon href=/d.png media=\"(prefers-color-scheme: dark)\">"
+    check(pick(schemes, "https://e.com/") == "https://e.com/l.png" && pick(schemes, "https://e.com/", dark: true) == "https://e.com/d.png",
+          "an icon per colour scheme follows the Mac's appearance")
+    check(pick("<base href='https://cdn.e.com/x/'><link rel=icon href='i.png'>", "https://e.com/") == "https://cdn.e.com/x/i.png", "<base href> resolves")
+    check(pick("<link rel=icon href='javascript:alert(1)'><link rel=icon href='data:image/png;base64,AA'>", "https://e.com/") == "https://e.com/favicon.ico",
+          "script and data addresses are never asked for")
+    check(pick("<link rel=icon href=/a.png sizes=16x16><link rel=icon href=/b.png sizes=24x24>", "https://e.com/") == "https://e.com/b.png",
+          "all small: the largest")
+
+    // Which page is read: the copied page only when a browser already loaded it; otherwise the site's front page.
+    check(iconPage("https://e.com/reset?token=1#x", pageLoaded: false)?.absoluteString == "https://e.com/", "a text link: only its site's front page")
+    check(iconPage("https://e.com/apps/?a=1#x", pageLoaded: true)?.absoluteString == "https://e.com/apps/?a=1", "a loaded page: that page, no fragment")
+    check(iconPage("https://music.youtube.com", pageLoaded: false)?.absoluteString == "https://music.youtube.com/", "a bare host: its front page")
+    check(iconPage("https://u:p@e.com/x", pageLoaded: true)?.absoluteString == "https://e.com/x", "no user or password sent")
+    check(iconPage("ftp://e.com/", pageLoaded: true) == nil && iconPage("mailto:a@e.com", pageLoaded: true) == nil, "only http(s)")
+
+    // Pictures: the largest frame of an ico, an SVG drawn by AppKit, nothing from what is not a picture.
+    let svg = Data("<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" fill=\"#0091FF\"/></svg>".utf8)
+    func drawn(_ d: Data, dark: Bool) -> CGImage? {
+        var out: Data?, done = false
+        Task { @MainActor in out = await drawSVG(d, dark: dark); done = true }
+        _ = wait(15) { done }
+        return out.flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+    }
+    /// One pixel as sRGB bytes (premultiplied), counted from the top left.
+    func rgba(_ img: CGImage?, _ x: Int, _ y: Int) -> [Int] {
+        guard let img else { return [] }
+        let w = img.width, h = img.height
+        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &buf, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let o = (y * w + x) * 4
+        return (0..<4).map { Int(buf[o + $0]) }
+    }
+    let blue = drawn(svg, dark: false)
+    check(blue?.width == 256 && rgba(blue, 128, 128) == [0, 145, 255, 255], "an SVG favicon drawn at 256 px in its colour (\(rgba(blue, 128, 128)))")
+    check(iconPNG(svg) == nil && isSVG(svg) && !isSVG(Data("<html>".utf8)), "an SVG goes to WebKit, not ImageIO")
+    // astro.build's mark: black or white by prefers-color-scheme inside the file's <style>, which AppKit's SVG skips;
+    // a transparent corner and a half-covered edge keep their opacity.
+    let styled = Data("""
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="8" y="8" width="16" height="16"/>\
+        <rect x="0" y="0" width="8" height="32" fill="#f00" fill-opacity="0.5"/>\
+        <style>rect{fill:#000}@media (prefers-color-scheme: dark){rect{fill:#fff}}</style></svg>
+        """.utf8)
+    let light = drawn(styled, dark: false), darkR = drawn(styled, dark: true)
+    check(rgba(light, 128, 128) == [0, 0, 0, 255], "an SVG's own CSS drawn as WebKit does (\(rgba(light, 128, 128)))")
+    // macOS 13's WebKit draws an SVG image in its light scheme whatever the appearance (measured in mac-13 13.7.4,
+    // system in dark mode too, 2026-12-11): the dark variant only from 14 on.
+    if #available(macOS 14, *) {
+        check(rgba(darkR, 128, 128) == [255, 255, 255, 255], "an SVG's own dark scheme in dark mode (\(rgba(darkR, 128, 128)))")
+    }
+    check(rgba(light, 250, 250).last == 0, "the transparent parts stay transparent (\(rgba(light, 250, 250)))")
+    check(iconPNG(Data("<html>not found</html>".utf8)) == nil && iconPNG(Data()) == nil, "an HTML error page is no icon")
+
+    // The stand-in sites.
+    let root = tmpDir("icons-site")
+    let fm = FileManager.default
+    func put(_ path: String, _ d: Data) {
+        let u = root.appendingPathComponent(path)
+        try! fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try! d.write(to: u)
+    }
+    put("index.html", Data("<html><head><link rel=icon href=/favicon.ico sizes=16x16><link rel=icon href=/missing.png sizes=32x32><link rel=icon href=/i32.png sizes=32x32><link rel=apple-touch-icon href=/touch.png></head><body>\(String(repeating: "x", count: 2_000_000))</body></html>".utf8))
+    put("favicon.ico", dot(16, (1, 0, 0)))
+    put("i32.png", dot(32, (0, 1, 0)))
+    put("touch.png", dot(180, (1, 1, 0)))
+    put("apps/index.html", Data("<head><link rel=icon href=/apps.svg type=image/svg+xml><link rel=apple-touch-icon href=/touch.png></head>".utf8))
+    put("apps.svg", svg)
+    put("secret/reset", Data("<head><link rel=icon href=/spent.png></head>".utf8))
+    put("spent.png", dot(32, (0, 0, 0)))
+    let srv = Process()
+    srv.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    srv.arguments = ["-I", FileManager.default.currentDirectoryPath + "/tests/iconserver.py", root.path]
+    let out = Pipe(); srv.standardOutput = out
+    try! srv.run()
+    defer { srv.terminate() }
+    let port = String(decoding: out.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    let site = "http://127.0.0.1:\(port)"
+    func requests() -> [(String, [String: String])] {
+        ((try? String(contentsOf: root.appendingPathComponent("log.jsonl"), encoding: .utf8)) ?? "").split(separator: "\n").compactMap {
+            guard let o = try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] else { return nil }
+            return (o["path"] as? String ?? "", o["headers"] as? [String: String] ?? [:])
+        }
+    }
+
+    // The whole way, as the app runs it: a text link in the store, its icon asked for, the entry takes it.
+    let dir = tmpDir("icons-store")
+    let st = try! Store(dir: dir)
+    SiteIcons.shared.store = st
+    var changed: [Int64] = []
+    SiteIcons.shared.changed = { changed.append($0) }
+    defer { SiteIcons.shared.store = nil; SiteIcons.shared.changed = nil }
+    func link(_ address: String, archive: Bool = false) -> Int64 {
+        var reps = [Rep(type: str, data: Data(address.utf8))]
+        if archive { reps.append(Rep(type: NSPasteboard.PasteboardType.linkMetadata.rawValue, data: Data())) }
+        let (e, items) = prepare(Snapshot(items: [reps], source: "com.apple.Safari", concealed: false), dir: dir)!
+        let id = st.add(e, items)
+        SiteIcons.shared.want(st.entry(id)!)
+        return id
+    }
+    let spent = link("\(site)/secret/reset?token=1")
+    check(wait(15) { changed.contains(spent) }, "a text link took its site's icon")
+    let e1 = st.entry(spent)
+    check(e1.flatMap { $0.thumb }.flatMap { middle(dir.appendingPathComponent($0)) }.map { $0.1 > 240 && $0.0 < 30 && $0.2 < 30 } == true,
+          "the tab's pick: the 32 px icon after a missing one, not the 16 px ico or the touch icon (\(e1?.thumb ?? "none"))")
+    let log1 = requests()
+    check(!log1.contains { $0.0.hasPrefix("/secret") }, "a text link's own page is never asked for (\(log1.map(\.0)))")
+    check(log1.map(\.0) == ["/", "/missing.png", "/i32.png"], "one head, then icons in Safari's order, nothing else (\(log1.map(\.0)))")
+    check(log1.allSatisfy { $0.1["Accept-Language"] == "en" }, "one fixed language, not the person's")
+    check(log1.allSatisfy { h in !h.1.keys.contains { ["cookie", "referer", "authorization"].contains($0.lowercased()) } },
+          "no cookie, referrer or credentials sent (\(log1.map { $0.1.keys.sorted() }))")
+    print("icons: headers sent: \(log1.first.map { $0.1.map { "\($0.key): \($0.value)" }.sorted().joined(separator: "; ") } ?? "none")")
+
+    // The same site again in this run: nothing asked.
+    let again = link("\(site)/other/page")
+    check(wait(5) { changed.contains(again) } && requests().count == log1.count, "the same site again: its icon with no request")
+
+    // A page a browser loaded (Safari's archive with no icon bytes): that page's own SVG, drawn.
+    let apps = link("\(site)/apps/", archive: true)
+    do {
+        check(wait(15) { changed.contains(apps) }, "a loaded page took its own icon")
+        check(st.entry(apps).flatMap { $0.thumb }.flatMap { middle(dir.appendingPathComponent($0)) }.map { $0 == (0, 145, 255) } == true,
+              "the page's own SVG drawn, not the site's touch icon (\(String(describing: st.entry(apps).flatMap { $0.thumb }.flatMap { middle(dir.appendingPathComponent($0)) })))")
+    }
+    check(requests().contains { $0.0 == "/apps/" }, "a loaded page's own head is read")
+
+    // An entry with an icon of its own is never asked for, and a fetched icon never replaces one.
+    let carried = prepare(readBack(fixture("safari-address"), NSPasteboard(name: .init("com.geragaraza.copia.test.\(getpid())"))), dir: dir)!
+    let cid = st.add(carried.0, carried.1)
+    let before = requests().count
+    SiteIcons.shared.want(st.entry(cid)!)
+    _ = wait(1) { false }
+    check(requests().count == before && st.entry(cid)?.thumb == carried.0.thumb, "an icon carried by the copy stays and nothing is fetched")
+    check(!st.setIcon(cid, "images/x.png"), "setIcon never replaces an icon")
+    // Copied again without pictures, a link keeps the icon it took.
+    let (bare, bareItems) = prepare(Snapshot(items: [[Rep(type: str, data: Data("\(site)/secret/reset?token=1".utf8)),
+                                                       Rep(type: "public.url", data: Data("x".utf8))]], source: nil, concealed: false), dir: dir)!
+    _ = st.add(bare, bareItems)
+    check(st.entry(spent)?.thumb == e1?.thumb && e1?.thumb != nil, "copied again with other types, the link keeps its fetched icon")
+
+    // Nothing at all: no icon, no crash, the system's link icon stays.
+    let dead = link("http://127.0.0.1:9/")
+    _ = wait(6) { false }
+    check(st.entry(dead)?.thumb == nil && !changed.contains(dead), "a site that does not answer: no icon")
+}
+
+/// The real sites (network): each one's fetched icon written to OUT as a PNG, for a look.
+func iconsLive(out: String) {
+    let dir = URL(fileURLWithPath: out)
+    try? FileManager.default.createDirectory(at: dir.appendingPathComponent("images"), withIntermediateDirectories: true)
+    let pages: [(String, Bool)] = [("https://www.youtube.com/", false), ("https://music.youtube.com", false), ("https://geragaraza.com", false),
+                                   ("https://geragaraza.com/apps/", true), ("https://github.com", false), ("https://vite.dev", false),
+                                   ("https://astro.build/", false), ("https://htmx.org/", false), ("https://www.youtube.com/watch?v=c3Mb8wlEf08", true)]
+    for (a, loaded) in pages {
+        let page = iconPage(a, pageLoaded: loaded)!
+        var name: String?, done = false
+        Task { name = await fetchIcon(page: page, dark: true, dir: dir, session: SiteIcons.shared.session); done = true }
+        _ = wait(30) { done }
+        let w = name.flatMap { NSImage(contentsOf: dir.appendingPathComponent($0)) }.map { Int($0.representations[0].pixelsWide) }
+        check(name != nil, "\(a): an icon")
+        print("\(a) → \(name ?? "none") \(w.map { "\($0) px" } ?? "")")
+    }
+}
+
 // MARK: the Quick Look crash of 0.4 (on a real screen: run in the agents' own session, ./test cs)
 
 /// His two crash reports of 0.4 (2026-11-14 17:38, 17:39): closing the panel while a Quick Look preview was open
@@ -2223,6 +2443,8 @@ case "copy":
     copyTests(pb); pb.releaseGlobally(); finish("copy")
 case "general": general(); finish("general")
 case "links": linkTests(); finish("links")
+case "icons": iconTests(); finish("icons")
+case "icons-live" where argv.count == 3: iconsLive(out: argv[2]); finish("icons-live")
 case "qlcrash": qlCrash(); finish("qlcrash")
 case "migrate" where argv.count == 3:   // opens a copy of a real history with this version's store: counts after migrating
     let st = try! Store(dir: URL(fileURLWithPath: argv[2]))

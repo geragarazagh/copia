@@ -1,11 +1,12 @@
-// A link's title and pictures, taken only from what the copying app itself put on the pasteboard: Copia makes no
-// network call, ever (his word, 2026-11-14: previews only «if no network call per link is needed», else links stay
-// text). Measured 2026-11-14 on macOS 27.2 in the agents' own session (cs), real Safari bytes in tests/links/:
+// A link's title and pictures as the copying app itself put them on the pasteboard, read here with no network call:
+// what a copy carries comes first. A link whose copy brought no icon gets the one Safari shows in its tab, fetched by
+// icons.swift (his word 2026-12-11); the title and the page's picture are never fetched. Measured 2026-11-14 on macOS
+// 27.2 in the agents' own session (cs), real Safari bytes in tests/links/:
 // - Safari's address bar (⌘L ⌘C) writes com.apple.linkpresentation.metadata: an archived LPLinkMetadata with the
 //   page's title (og:title before <title>) and, when Safari has them, the site's icon and the og:image as bytes
 //   inside the archive (github.com: a 120 px PNG icon and a 1024 × 537 JPEG, 62 KB in all). Read with the network
 //   denied (sandbox-exec deny network*), both load in under a millisecond: nothing is fetched. A picture Safari had
-//   not loaded is only an address in the archive, and its provider is nil, so it is never fetched either.
+//   not loaded is only an address in the archive, and its provider is nil: LinkPresentation fetches nothing.
 // - Safari's «Copy Link» writes public.url-name (the link's text) beside public.url.
 // - A link selected on a page (WebKit, Chromium, Telegram's hidden links) writes public.html holding one <a href>
 //   whose text is the whole selection; Telegram's plain text is then «text (address)».
@@ -14,7 +15,8 @@
 // the tab's. It takes the page's apple-touch-icon before any rel=icon, never an SVG favicon (vite.dev, astro.build,
 // htmx.org, lit.dev, gleam.run: SVG only, icon nil, no address either), and an archive Safari made before its fetch
 // ended («isIncomplete», geragaraza.com 17:51) holds the icons' addresses with no bytes. Copia shows exactly that:
-// what Messages and Notes would show for the same copy; a page's own icon is the page's apple-touch-icon.
+// what Messages and Notes would show for the same copy; a page's own icon is the page's apple-touch-icon. When the
+// archive holds no icon bytes (incomplete, an SVG-only site), icons.swift fetches the tab's icon instead.
 import AppKit
 import LinkPresentation
 import UniformTypeIdentifiers
@@ -77,8 +79,11 @@ func bareAddress(_ s: String) -> String? {
     let all = NSRange(s.startIndex..., in: s)
     let found = d.matches(in: s, range: all)
     guard found.count == 1, found[0].range == all, let u = found[0].url, let sc = u.scheme?.lowercased(),
-          ["http", "https"].contains(sc), u.host != nil else { return nil }
-    return u.absoluteString
+          ["http", "https"].contains(sc), u.host != nil, var c = URLComponents(url: u, resolvingAgainstBaseURL: false) else { return nil }
+    // macOS 13's detector says http:// (measured in mac-13, 2026-12-11), 14 and later https://; Safari opens a host
+    // typed without a scheme over https, so that is the address on every system.
+    c.scheme = "https"
+    return c.url?.absoluteString
 }
 
 /// «https://www.github.com/» and «github.com» are the same address as a title: no title at all.

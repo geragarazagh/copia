@@ -167,7 +167,8 @@ func prepare(_ s: Snapshot, dir: URL, at date: Date = Date()) -> (Entry, [[Rep]]
         if isColor(one) {
             e.kind = .color; e.title = one.uppercased()
         } else if s.items.count == 1, let link = linkInfo(s.items[0], plain: t) {
-            // The title and pictures only as the copying app gave them (link.swift); none given: the address.
+            // The title and pictures as the copying app gave them (link.swift); no title: the address. No icon: the
+            // app fetches the tab's icon after the copy is kept (icons.swift), never here.
             e.kind = .link
             e.title = link.title ?? link.url
             if link.url != one { e.url = link.url }

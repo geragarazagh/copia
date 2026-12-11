@@ -1,13 +1,13 @@
 ---
 name: copia
-description: "Lists, searches, inspects, and copies items from Copia's offline macOS clipboard history via copia-cli or its SQLite store. Use when retrieving recently copied text, URLs, images, or files on a Mac with Copia installed, or customizing Copia."
+description: "Lists, searches, inspects, and copies items from Copia's local macOS clipboard history via copia-cli or its SQLite store. Use when retrieving recently copied text, URLs, images, or files on a Mac with Copia installed, or customizing Copia."
 license: MIT
 compatibility: "Apple silicon Mac with Copia installed (brew install geragarazagh/tap/copia or /Applications/Copia.app)."
 ---
 
 # Copia
 
-Queries and re-copies items from Copia's offline clipboard history (`~/.local/share/copia/copia.sqlite`) safely from the command line.
+Queries and re-copies items from Copia's local clipboard history (`~/.local/share/copia/copia.sqlite`) safely from the command line.
 
 ## Locate the CLI
 

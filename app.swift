@@ -131,18 +131,15 @@ final class App: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async {
                     let id = self.store.add(e, items)
                     self.queue.add([id])
-                    // One reload for a run of copies: each reload reads every entry, its whole text too, so a storm of
-                    // 60 copies a second read the store 60 times a second on the main thread (stress runs 2026-11-27).
-                    // The copies of a run are already queued here, so the reload goes after the last of them.
-                    guard !self.reloadQueued else { return }
-                    self.reloadQueued = true
-                    DispatchQueue.main.async {
-                        self.reloadQueued = false
-                        self.panel.reload()
-                        if self.browser.isVisible { self.browser.reload() }
-                    }
+                    if e.kind == .link, let saved = self.store.entry(id) { SiteIcons.shared.want(saved) }
+                    self.reloadSoon()
                 }
             }
+        }
+        // A link's icon fetched after its copy (icons.swift): never in a trial, which must not reach the network.
+        if !trial {
+            SiteIcons.shared.store = store
+            SiteIcons.shared.changed = { [weak self] id in Thumbs.shared.forget(id); self?.reloadSoon() }
         }
         if !trial { monitor.start() }
         listenForCLI()
@@ -176,6 +173,19 @@ final class App: NSObject, NSApplicationDelegate {
             guard let self else { return }
             store.purge()
             Copia.cleanPasteFolder(store, all: false)
+        }
+    }
+
+    /// One reload for a run of changes: each reload reads every entry, its whole text too, so a storm of 60 copies a
+    /// second read the store 60 times a second on the main thread (stress runs 2026-11-27). The changes of a run are
+    /// already queued on the main thread, so the reload goes after the last of them.
+    private func reloadSoon() {
+        guard !reloadQueued else { return }
+        reloadQueued = true
+        DispatchQueue.main.async {
+            self.reloadQueued = false
+            self.panel.reload()
+            if self.browser.isVisible { self.browser.reload() }
         }
     }
 
