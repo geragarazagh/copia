@@ -1,7 +1,7 @@
 // Copia (the name lives in ./build only; Clip until 2026-11-14): a clipboard history for macOS. Every copy is kept, any kind
 // and any size, and given back one or many at once: pick several like files in Finder, ⌘C, and one ⌘V pastes them
-// all, in the order they were picked. Offline: the one network call is Sparkle's daily update check (updates.swift),
-// which asks before installing anything. Data: ~/.local/share/copia.
+// all, in the order they were picked. Network: Sparkle's daily update check (updates.swift), which asks before
+// installing anything, and the icon of a copied link that brought none (icons.swift). Data: ~/.local/share/copia.
 //
 // Opened by a person it shows the big window; started at login (--login, from the agent in the bundle) or with
 // --background it shows nothing and waits for ⌥⌘C.
