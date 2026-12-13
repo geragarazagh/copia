@@ -605,14 +605,13 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
             }
         }
         let s = openCliStore(dataDir)
-        let hit = s.search(query, deleted: false)
+        let (hit, byPicture) = s.searchWithPictures(query)
         let matches = s.entries(deleted: false).filter { e in
             if !includeConcealed && e.concealed { return false }
             return hit.contains(e.id)
         }
         let slice = Array(matches.prefix(limit))
         // Found by the text in its pictures: the line that holds the query, as the panel's row shows it.
-        let byPicture = s.searchWithPictures(query).byPicture
         var found: [Int64: String] = [:]
         for e in slice where byPicture.contains(e.id) { found[e.id] = s.pictureText(e.id).flatMap { foundLine($0, query)?.text } }
         if json {

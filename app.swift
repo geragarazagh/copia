@@ -146,11 +146,13 @@ final class App: NSObject, NSApplicationDelegate {
         // again when a picture's text comes, so a match shows up while the person looks.
         PictureText.shared.found = { [weak self] _ in
             guard let self else { return }
-            if !self.panel.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            // Only a search on screen: a hidden panel keeps its last query until it opens, and opening clears it.
+            if (self.panel.isVisible && !self.panel.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 || (self.browser.isVisible && !self.browser.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                 self.reloadSoon()
             }
         }
+        store.restored = { _ in PictureText.shared.restored() }
         PictureText.shared.start(store: store)
         if !trial { monitor.start() }
         listenForCLI()

@@ -19,7 +19,8 @@ import IOKit.ps
 // MARK: the reading process (`Copia --read-pictures`)
 
 /// One request: a little-endian UInt32 length, then the picture's bytes (any format ImageIO reads). One answer: the
-/// same length word, then the text as UTF-8; `failedReply` as the length means the picture could not be read.
+/// same length word, then the text as UTF-8 (none for a picture ImageIO cannot read or too small to hold a letter);
+/// `failedReply` as the length means Vision failed on it.
 let failedReply: UInt32 = 0xFFFF_FFFF
 
 /// The longest side a picture is read at. Bigger ones are shrunk first (by ImageIO, so a 20 000 px picture never sits
@@ -34,11 +35,21 @@ enum PictureReader {
         // The whole process at background priority: the scheduler keeps it on the efficiency cores and throttles its disk.
         setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG)
         signal(SIGPIPE, SIG_IGN)
+        // Gone with Copia, whichever way it ends (quit, update, crash): without this the process finished the picture or
+        // the self-test in hand first, minutes at times, as an orphan beside a Copia started again.
+        let parent = getppid()
+        if parent == 1 { _exit(0) }
+        parentWatch = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .global())
+        parentWatch?.setEventHandler { _exit(0) }
+        parentWatch?.resume()
+        if getppid() != parent { _exit(0) }   // ended before the watch was set
         visionLimit = 300   // the first request may compile the models (30 s and more)
         if check { _ = runAsync { await Self.check() } }
         let input = FileHandle.standardInput, output = FileHandle.standardOutput
         while true { autoreleasepool { serveOne(input, output) } }
     }
+
+    nonisolated(unsafe) private static var parentWatch: DispatchSourceProcess?   // set once, before any request
 
     /// One request and its answer, in a pool of its own and with Core Image's caches emptied after it: without both,
     /// a burst of 50 screenshots grew the process to 528 MB (measured, copia-tests pictureburst).
@@ -46,7 +57,10 @@ enum PictureReader {
         guard let n = readWord(input) else { exit(0) }
         let bytes = n > 0 ? input.readData(ofLength: Int(n)) : Data()
         guard bytes.count == Int(n) else { exit(0) }
-        let text: String? = decode(bytes).flatMap { img in runAsync { try? await pictureText(img) } ?? nil }
+        // A picture ImageIO cannot read, or one too small to hold a letter (a tracking pixel, a divider), has no text:
+        // an empty answer, so the other pictures of its copy are kept. Only Vision's own failure is a failure.
+        let text: String?
+        if let img = decode(bytes) { text = runAsync { try? await pictureText(img) } ?? nil } else { text = "" }
         ciContext.clearCaches()
         if text != nil { visionLimit = 30 }
         var reply = Data()
@@ -71,11 +85,14 @@ enum PictureReader {
         let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
         let w = p?[kCGImagePropertyPixelWidth] as? Int ?? 0, h = p?[kCGImagePropertyPixelHeight] as? Int ?? 0
         guard w >= 8, h >= 8 else { return nil }
-        if max(w, h) <= pictureMaxSide {
+        // Upright as shown: a picture with an orientation other than «up» is turned by ImageIO, which only the
+        // thumbnail call does (CGImageSourceCreateImageAtIndex gives the pixels as stored, a photo lying on its side).
+        let upright = (p?[kCGImagePropertyOrientation] as? Int ?? 1) == 1
+        if upright && max(w, h) <= pictureMaxSide {
             return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
         }
         return CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: pictureMaxSide, kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(max(w, h), pictureMaxSide), kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
@@ -112,25 +129,36 @@ final class PictureProcess: @unchecked Sendable {   // used only on PictureText'
     static let maxReply: UInt32 = 4 << 20
 
     var running: Bool { process?.isRunning == true }
+    /// A process started with the self-test has answered, so the self-test ran to its end (read and reset by
+    /// PictureText on its queue).
+    var checked = false
+    private var checking = false
     /// The running process's pid, read from any thread (the tests sample it from the main one).
     var pid: Int32? { pidLock.lock(); defer { pidLock.unlock() }; return shownPID }
     private let pidLock = NSLock()
     private var shownPID: Int32?
     private func setPID(_ p: Int32?) { pidLock.lock(); shownPID = p; pidLock.unlock() }
 
-    /// The text of one picture, "" when it holds none, nil when it could not be read (the process is then ended).
-    /// `check`: a process started for it reads the self-test cards first (PictureReader.check).
-    func read(_ picture: Data, timeout: TimeInterval, check: Bool = false) -> String? {
-        if !running { start(check: check) }
+    /// The text of one picture, "" when it holds none, nil when it could not be read (the process is then ended, so a
+    /// second try runs in a new one). `timeout` holds for the whole request, the picture's writing included: a process
+    /// that stops reading (stuck at its start, or in the self-test) would otherwise hold the queue for ever once a
+    /// picture outgrows the pipe's 64 KB. `check`: a process started for it reads the self-test cards first
+    /// (PictureReader.check), which on a fresh model cache takes minutes (86 s measured, background priority, a loaded
+    /// Mac), so that request gets `checkTimeout` instead.
+    func read(_ picture: Data, timeout: TimeInterval, check: Bool = false, checkTimeout: TimeInterval = 0) -> String? {
+        var limit = timeout
+        if !running { start(check: check); if check { limit = max(timeout, checkTimeout); checking = true } }
         guard let toChild, let fromChild else { return nil }
+        let end = Date().addingTimeInterval(limit)
         var frame = word(UInt32(picture.count)); frame.append(picture)
-        do { try toChild.write(contentsOf: frame) } catch { stop(); return nil }
-        guard let n = readWord(fromChild, timeout: timeout) else { stop(); return nil }
-        if n == failedReply { return nil }
+        guard writeAll(toChild, frame, until: end) else { stop(); return nil }
+        guard let n = readWord(fromChild, until: end) else { stop(); return nil }
+        if checking { checking = false; checked = true }   // any answer: the self-test before it is done
+        if n == failedReply { stop(); return nil }
         // A picture's text is kilobytes; a length past this is not an answer of the reader (found with /usr/bin/yes
         // standing in for a stalled one: its «y\ny\n» read as 175 MB, and it pours that out within the limit).
         guard n <= Self.maxReply else { stop(); return nil }
-        guard let body = readExactly(fromChild, Int(n), timeout: timeout) else { stop(); return nil }
+        guard let body = readExactly(fromChild, Int(n), until: end) else { stop(); return nil }
         return String(decoding: body, as: UTF8.self)
     }
 
@@ -142,6 +170,11 @@ final class PictureProcess: @unchecked Sendable {   // used only on PictureText'
         p.environment = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin"]
         let i = Pipe(), o = Pipe()
         p.standardInput = i; p.standardOutput = o; p.standardError = FileHandle.nullDevice
+        // Writing into the pipe of a process that has ended raises SIGPIPE, which ends Copia itself (AppKit leaves it at
+        // its default): the write gets EPIPE instead. Non-blocking, so a write never waits past the request's limit.
+        let w = i.fileHandleForWriting.fileDescriptor
+        _ = fcntl(w, F_SETNOSIGPIPE, 1)
+        _ = fcntl(w, F_SETFL, fcntl(w, F_GETFL) | O_NONBLOCK)
         do { try p.run() } catch { return }
         process = p; toChild = i.fileHandleForWriting; fromChild = o.fileHandleForReading
         setPID(p.processIdentifier)
@@ -156,25 +189,48 @@ final class PictureProcess: @unchecked Sendable {   // used only on PictureText'
         if p.isRunning { kill(p.processIdentifier, SIGKILL); p.waitUntilExit() }
         try? fromChild?.close()
         process = nil; toChild = nil; fromChild = nil
+        checking = false
         setPID(nil)
     }
 
-    private func readWord(_ h: FileHandle, timeout: TimeInterval) -> UInt32? {
-        guard let d = readExactly(h, 4, timeout: timeout) else { return nil }
+    private func readWord(_ h: FileHandle, until end: Date) -> UInt32? {
+        guard let d = readExactly(h, 4, until: end) else { return nil }
         return d.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)) }
     }
 
-    private func readExactly(_ h: FileHandle, _ n: Int, timeout: TimeInterval) -> Data? {
-        var out = Data()
-        let fd = h.fileDescriptor, end = Date().addingTimeInterval(timeout)
-        var buf = [UInt8](repeating: 0, count: 65536)
-        while out.count < n {
+    /// Waits until `fd` is ready for `events` or `end` passes.
+    private func ready(_ fd: Int32, _ events: Int32, until end: Date) -> Bool {
+        while true {
             let left = end.timeIntervalSinceNow
-            guard left > 0 else { return nil }
-            var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            guard left > 0 else { return false }
+            var p = pollfd(fd: fd, events: Int16(events), revents: 0)
             let r = poll(&p, 1, Int32(min(left, 3600) * 1000))
             if r < 0 && errno == EINTR { continue }
-            guard r > 0 else { return nil }
+            return r > 0
+        }
+    }
+
+    private func writeAll(_ h: FileHandle, _ data: Data, until end: Date) -> Bool {
+        let fd = h.fileDescriptor
+        return data.withUnsafeBytes { (all: UnsafeRawBufferPointer) -> Bool in
+            guard let base = all.baseAddress else { return true }   // nothing to write
+            var sent = 0
+            while sent < all.count {
+                let n = Darwin.write(fd, base + sent, all.count - sent)
+                if n > 0 { sent += n; continue }
+                guard n < 0, errno == EAGAIN || errno == EINTR else { return false }   // EPIPE: the process is gone
+                guard ready(fd, POLLOUT, until: end) else { return false }
+            }
+            return true
+        }
+    }
+
+    private func readExactly(_ h: FileHandle, _ n: Int, until end: Date) -> Data? {
+        var out = Data()
+        let fd = h.fileDescriptor
+        var buf = [UInt8](repeating: 0, count: 65536)
+        while out.count < n {
+            guard ready(fd, POLLIN, until: end) else { return nil }
             let got = Darwin.read(fd, &buf, min(buf.count, n - out.count))
             guard got > 0 else { return nil }
             out.append(contentsOf: buf[0..<got])
@@ -200,6 +256,9 @@ final class PictureText {
     static let maxPerEntry = 50
     /// One picture's limit, its first request with the models' compile included: Vision has stalled for good.
     static var timeout: TimeInterval = 120
+    /// The limit of the first picture of a process that runs the self-test first: a fresh compile and the self-test's
+    /// own rebuilds of the cache (up to three) come before it.
+    static var checkTimeout: TimeInterval = 480
     /// The reading process stays this long after the last picture, so a run of copies starts it once.
     static var linger: TimeInterval = 30
 
@@ -216,6 +275,7 @@ final class PictureText {
 
     func start(store: Store) {
         self.store = store
+        failures = [:]; skipped = []   // entry ids are a store's own
         next()
     }
 
@@ -233,38 +293,43 @@ final class PictureText {
         guard !busy, let store else { return }
         var id: Int64?
         while id == nil, let f = fresh.popLast() { if store.needsPictureText(f) { id = f } }
-        if id == nil, let old = store.picturesToRead(limit: 1, skipping: skipped).first {
-            if mayReadOld() { id = old } else { waitForQuiet(); return }
-        }
+        var fromHistory = false
+        if id == nil, let old = store.picturesToRead(limit: 1, skipping: skipped).first { id = old; fromHistory = true }
         guard let id else { oldTimer?.invalidate(); oldTimer = nil; retireSoon(); return }
+        // An entry with nothing to read (a Finder copy: its picture is the file's icon) is done without reading, at any
+        // time: left for a quiet Mac, it kept the minute's check running on battery for good.
         guard let (digest, sources) = store.pictureSources(id), !sources.isEmpty else {
             if let digest = store.entry(id)?.digest { store.setPictureText(id, digest: digest, text: "") }
             DispatchQueue.main.async { self.next() }
             return
         }
+        if fromHistory && !mayReadOld() { waitForQuiet(); return }
         busy = true
         let dir = store.dir
         if let r = reader, r.executable != executable { reader = nil; work.async { r.stop() } }   // the tests swap it
         if reader == nil, let exe = executable { reader = PictureProcess(executable: exe) }
-        // The self-test once per system and app version: Vision compiles its models anew after an update.
+        // The self-test once per system and app version: Vision compiles its models anew after an update. Marked done
+        // only once a process started with it has answered: one ended during it (its limit, a quit) runs it again.
         let stamp = pictureCheckStamp(), check = store.setting("pictures.checked") != stamp
-        if check { store.setSetting("pictures.checked", stamp) }
-        let reader = reader
+        let reader = reader, timeout = Self.timeout, checkTimeout = Self.checkTimeout
         work.async {
             var texts: [String] = [], failed = false
             for r in sources.prefix(Self.maxPerEntry) {
                 guard let bytes = r.data ?? r.file.flatMap({ try? Data(contentsOf: dir.appendingPathComponent($0)) }) else { continue }
-                guard let t = reader?.read(bytes, timeout: Self.timeout, check: check) else { failed = true; break }
+                guard let t = reader?.read(bytes, timeout: timeout, check: check, checkTimeout: checkTimeout) else { failed = true; break }
                 if !t.isEmpty { texts.append(t) }
             }
+            let checked = reader?.checked == true
+            reader?.checked = false
             let (read, broke) = (texts, failed)
-            DispatchQueue.main.async { self.done(id, digest: digest, texts: read, failed: broke) }
+            DispatchQueue.main.async { self.done(id, digest: digest, texts: read, failed: broke, checked: checked ? stamp : nil) }
         }
     }
 
-    private func done(_ id: Int64, digest: String, texts: [String], failed: Bool) {
+    private func done(_ id: Int64, digest: String, texts: [String], failed: Bool, checked stamp: String?) {
         busy = false
         lastUse = Date()
+        if let stamp { store?.setSetting("pictures.checked", stamp) }
         if failed {
             // Once more at once, in a new process; a second failure leaves the entry unread until the app starts again,
             // so one picture Vision cannot read never spins the queue.
@@ -287,6 +352,9 @@ final class PictureText {
             self.work.async { r.stop() }
         }
     }
+
+    /// Entries put back from Recently Deleted may hold pictures not read yet: looked at as any old ones.
+    func restored() { next() }
 
     /// Old pictures wait for a quiet Mac: looked at once a minute while any are left, never otherwise.
     private func waitForQuiet() {
@@ -353,16 +421,22 @@ func foundLine(_ text: String, _ rawQuery: String, lead: Int = foundLead) -> Fou
     guard !q.isEmpty, let hit = text.range(of: q, options: opts) else { return nil }
     let lineRange = text.lineRange(for: hit)
     var s = String(text[lineRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-    guard var r = s.range(of: q, options: opts) else { return nil }
+    guard let r = s.range(of: q, options: opts) else { return nil }
+    var match = NSRange(r, in: s)
     if s.distance(from: s.startIndex, to: r.lowerBound) > lead {
-        // Cut at a word start a few words before the match, so the words around it still read.
-        var cut = s.index(r.lowerBound, offsetBy: -lead / 2)
-        while cut > s.startIndex, !s[s.index(before: cut)].isWhitespace { cut = s.index(before: cut) }
-        if cut == s.startIndex { cut = s.index(r.lowerBound, offsetBy: -lead / 2) }
+        // Cut at a word start a few words before the match, so the words around it still read; never further back than
+        // `lead` (a long word, an address, would carry the match out of sight), then inside the word.
+        let near = s.index(r.lowerBound, offsetBy: -lead / 2), far = s.index(r.lowerBound, offsetBy: -lead)
+        var cut = near
+        while cut > far, !s[s.index(before: cut)].isWhitespace { cut = s.index(before: cut) }
+        if cut == far && !s[s.index(before: cut)].isWhitespace { cut = near }
+        let dropped = s[s.startIndex..<cut].utf16.count
         s = "…" + String(s[cut...])
-        r = s.range(of: q, options: opts) ?? r
+        match.location += 1 - dropped   // «…» is one UTF-16 unit
     }
-    return FoundLine(text: shortText(s, 300), match: NSRange(r, in: s))
+    // The shown line is at most 300 characters (a prefix): a longer match is highlighted as far as it shows.
+    let shown = shortText(s, 300)
+    return FoundLine(text: shown, match: NSIntersectionRange(match, NSRange(location: 0, length: (shown as NSString).length)))
 }
 
 /// The found lines of one search, made only for the rows that are drawn: a one-letter query can match a thousand

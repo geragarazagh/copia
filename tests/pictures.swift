@@ -270,6 +270,7 @@ func readerFaults(app: String, only: String?) {
     pt.mayReadOld = { false }
     PictureText.linger = 1
     PictureText.timeout = 3
+    PictureText.checkTimeout = 3
     let bin = tmpDir("readers")
     func script(_ name: String, _ body: String) -> URL {
         let u = bin.appendingPathComponent(name)
@@ -320,11 +321,11 @@ func readerFaults(app: String, only: String?) {
         check(waitReading(4 * PictureText.timeout + 10), "the stalled reader is given up")
         check(s.setting("pictures.checked") == nil, "a self-test that never answered is not marked done (\(s.setting("pictures.checked") ?? "nil"))")
         pt.executable = real
-        PictureText.timeout = 120
+        PictureText.timeout = 120; PictureText.checkTimeout = 480
         let id = copy(s, [textPicture(["Second copy after the self-test"])])
         check(waitReading(300) && s.pictureText(id)?.contains("Second") == true, "the next reader reads (\(s.pictureText(id) ?? "nil"))")
         check(s.setting("pictures.checked") == pictureCheckStamp(), "and its self-test is marked done")
-        PictureText.timeout = 3
+        PictureText.timeout = 3; PictureText.checkTimeout = 3
     }
     // Vision failing on a picture: tried again in a new process, as the reader's comment says.
     let log = bin.appendingPathComponent("pids").path
@@ -349,14 +350,56 @@ func readerFaults(app: String, only: String?) {
     // A picture too small to hold text (a tracking pixel, a divider) beside one that holds it: the text is kept.
     run("tiny") { s in
         pt.executable = real
-        PictureText.timeout = 120
+        PictureText.timeout = 120; PictureText.checkTimeout = 480
         let tiny = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
                                     hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
             .representation(using: .png, properties: [:])!
         let id = copy(s, [tiny, textPicture(["Invoice beside a tracking pixel"]), Data("not a picture".utf8)])
         check(waitReading(300), "a copy with a tiny picture is read")
         check(s.pictureText(id)?.contains("Invoice") == true, "the readable picture's text is kept (\(s.pictureText(id) ?? "nil"))")
-        PictureText.timeout = 3
+        PictureText.timeout = 3; PictureText.checkTimeout = 3
+    }
+    // A picture stored on its side with an orientation that turns it upright (a photo's EXIF, a TIFF's tag): read
+    // upright, as every viewer shows it.
+    run("rotated") { s in
+        pt.executable = real
+        PictureText.timeout = 120; PictureText.checkTimeout = 480
+        let src = CGImageSourceCreateWithData(textPicture(["Rotated receipt total 4815"]) as CFData, nil)!
+        let up = CGImageSourceCreateImageAtIndex(src, 0, nil)!
+        // Stored turned a quarter clockwise; orientation 8 («left bottom») turns it back for display.
+        let ctx = CGContext(data: nil, width: up.height, height: up.width, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.translateBy(x: 0, y: CGFloat(up.width)); ctx.rotate(by: -.pi / 2)
+        ctx.draw(up, in: CGRect(x: 0, y: 0, width: up.width, height: up.height))
+        let out = NSMutableData()
+        let dest = CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, ctx.makeImage()!, [kCGImagePropertyOrientation: 8] as CFDictionary)
+        CGImageDestinationFinalize(dest)
+        let back = CGImageSourceCopyPropertiesAtIndex(CGImageSourceCreateWithData(out, nil)!, 0, nil) as? [CFString: Any]
+        check(back?[kCGImagePropertyOrientation] as? Int == 8, "the picture keeps its orientation")
+        let shown = CGImageSourceCreateThumbnailAtIndex(CGImageSourceCreateWithData(out, nil)!, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 4000] as CFDictionary)!
+        check(shown.width == up.width && shown.height == up.height, "and shows upright (\(shown.width)×\(shown.height))")
+        let id = copy(s, [out as Data])
+        check(waitReading(300) && s.pictureText(id)?.contains("4815") == true, "read upright (\(s.pictureText(id) ?? "nil"))")
+        PictureText.timeout = 3; PictureText.checkTimeout = 3
+    }
+    // A picture put back from Recently Deleted before it was read: read once it is back, though nothing else is
+    // waiting (the minute's check is off then).
+    run("restored") { s in
+        pt.executable = real
+        PictureText.timeout = 120; PictureText.checkTimeout = 480
+        pt.mayReadOld = { true }
+        s.restored = { _ in pt.restored() }
+        let (e, it) = prepare(imageSnap(textPicture(["Put back from Recently Deleted"])), dir: s.dir, at: Date())!
+        let id = s.add(e, it)
+        s.delete([id])
+        _ = wait(1) { false }
+        check(pt.idle && pt.readerPID == nil, "a deleted picture is not read")
+        s.undelete([id])
+        check(waitReading(300) && s.pictureText(id)?.contains("Recently") == true, "put back, it is read (\(s.pictureText(id) ?? "nil"))")
+        pt.mayReadOld = { false }
+        PictureText.timeout = 3; PictureText.checkTimeout = 3
     }
     // Copia quits or crashes while its reader works: the reader goes with it, not minutes later.
     if only == nil || only == "orphan" {

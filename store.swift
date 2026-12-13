@@ -273,9 +273,11 @@ final class Store {
         // Finder's copy of a file carries the file's icon as picture data (model.swift, prepare), not the picture.
         if e.kind == .files && e.app == "com.apple.finder" { return (e.digest, []) }
         let png = NSPasteboard.PasteboardType.png.rawValue, furl = NSPasteboard.PasteboardType.fileURL.rawValue
+        let tiff = NSPasteboard.PasteboardType.tiff.rawValue
         var out: [Rep] = []
         for item in reps(id) {
-            guard let pic = item.first(where: { $0.type == png }) else { continue }
+            // A picture item's TIFF is kept as PNG (model.swift, prepare); beside a file it stays as the app gave it.
+            guard let pic = item.first(where: { $0.type == png }) ?? item.first(where: { $0.type == tiff }) else { continue }
             if e.kind == .files {
                 guard let u = item.first(where: { $0.type == furl }).flatMap(data).flatMap({ String(data: $0, encoding: .utf8) })
                         .flatMap(URL.init(string:)),
@@ -359,10 +361,14 @@ final class Store {
         run("COMMIT")
     }
 
+    /// Entries just put back from Recently Deleted (the app reads their pictures if they were never read).
+    var restored: (([Int64]) -> Void)?
+
     func undelete(_ ids: [Int64]) {
         run("BEGIN")
         for id in ids { run("UPDATE entries SET deleted = NULL WHERE id = ?", [id]) }
         run("COMMIT")
+        restored?(ids)
     }
 
     /// Removes for good what Recently Deleted has kept 30 days and what is older than the keep-history setting, then
