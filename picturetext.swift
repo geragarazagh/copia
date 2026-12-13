@@ -85,14 +85,13 @@ enum PictureReader {
         let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
         let w = p?[kCGImagePropertyPixelWidth] as? Int ?? 0, h = p?[kCGImagePropertyPixelHeight] as? Int ?? 0
         guard w >= 8, h >= 8 else { return nil }
-        // Upright as shown: a picture with an orientation other than «up» is turned by ImageIO, which only the
-        // thumbnail call does (CGImageSourceCreateImageAtIndex gives the pixels as stored, a photo lying on its side).
-        let upright = (p?[kCGImagePropertyOrientation] as? Int ?? 1) == 1
-        if upright && max(w, h) <= pictureMaxSide {
+        // A picture with an orientation goes in as stored: Vision turns it itself (measured 2026-12-14: on its side on
+        // 13.7.4 and 27.2, upside down on 27.2, read whole).
+        if max(w, h) <= pictureMaxSide {
             return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
         }
         return CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: min(max(w, h), pictureMaxSide), kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: pictureMaxSide, kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 

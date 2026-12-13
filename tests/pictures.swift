@@ -359,24 +359,24 @@ func readerFaults(app: String, only: String?) {
         check(s.pictureText(id)?.contains("Invoice") == true, "the readable picture's text is kept (\(s.pictureText(id) ?? "nil"))")
         PictureText.timeout = 3; PictureText.checkTimeout = 3
     }
-    // A picture stored on its side with an orientation that turns it upright (a photo's EXIF, a TIFF's tag): read
-    // upright, as every viewer shows it.
+    // A picture stored turned, with an orientation that turns it upright (a photo's EXIF, a TIFF's tag): read whole.
+    // The reader passes it as stored and Vision turns it (review 2026-12-13 thought it went in sideways unread).
     run("rotated") { s in
         pt.executable = real
         PictureText.timeout = 120; PictureText.checkTimeout = 480
         let src = CGImageSourceCreateWithData(textPicture(["Rotated receipt total 4815"]) as CFData, nil)!
         let up = CGImageSourceCreateImageAtIndex(src, 0, nil)!
-        // Stored turned a quarter clockwise; orientation 8 («left bottom») turns it back for display.
-        let ctx = CGContext(data: nil, width: up.height, height: up.width, bitsPerComponent: 8, bytesPerRow: 0,
+        // Stored upside down; orientation 3 («bottom right») turns it back for display.
+        let ctx = CGContext(data: nil, width: up.width, height: up.height, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        ctx.translateBy(x: 0, y: CGFloat(up.width)); ctx.rotate(by: -.pi / 2)
+        ctx.translateBy(x: CGFloat(up.width), y: CGFloat(up.height)); ctx.rotate(by: .pi)
         ctx.draw(up, in: CGRect(x: 0, y: 0, width: up.width, height: up.height))
         let out = NSMutableData()
         let dest = CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil)!
-        CGImageDestinationAddImage(dest, ctx.makeImage()!, [kCGImagePropertyOrientation: 8] as CFDictionary)
+        CGImageDestinationAddImage(dest, ctx.makeImage()!, [kCGImagePropertyOrientation: 3] as CFDictionary)
         CGImageDestinationFinalize(dest)
         let back = CGImageSourceCopyPropertiesAtIndex(CGImageSourceCreateWithData(out, nil)!, 0, nil) as? [CFString: Any]
-        check(back?[kCGImagePropertyOrientation] as? Int == 8, "the picture keeps its orientation")
+        check(back?[kCGImagePropertyOrientation] as? Int == 3, "the picture keeps its orientation")
         let shown = CGImageSourceCreateThumbnailAtIndex(CGImageSourceCreateWithData(out, nil)!, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 4000] as CFDictionary)!
         check(shown.width == up.width && shown.height == up.height, "and shows upright (\(shown.width)×\(shown.height))")
