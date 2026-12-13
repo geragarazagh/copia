@@ -4,6 +4,7 @@
 // a file is removed once no row names it. Used from the main thread only.
 import AppKit
 import SQLite3
+import UniformTypeIdentifiers
 
 /// How long the history is kept: STT's scale (0.3, his decision 2026-11-12: one scale in all his apps, short to long,
 /// Apple's words) without its «Don't Keep», which a clipboard history has no use for (his word 2026-11-14, Copia 0.6).
@@ -64,6 +65,9 @@ final class Store {
               type TEXT NOT NULL, data BLOB, file TEXT, PRIMARY KEY(entry, item, type)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS search_text(
               entry INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE, folded BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS picture_text(
+              entry INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE, digest TEXT NOT NULL, text TEXT NOT NULL,
+              folded BLOB NOT NULL);
             """)
         // Version 2 (2026-11-14): a link's own address and the page picture it carried (link.swift).
         if query("PRAGMA user_version", [], { int($0, 0) }).first ?? 0 < 2 {
@@ -143,6 +147,7 @@ final class Store {
                 let keep = kind == Kind.link.rawValue && e.kind == .link
                 let thumb = keep ? "COALESCE(?, thumb)" : "?", picture = keep ? "COALESCE(?, picture)" : "?"
                 run("DELETE FROM reps WHERE entry = ?", [id])
+                run("DELETE FROM picture_text WHERE entry = ?", [id])   // other pictures now: read again
                 insertReps(id, items)
                 run("""
                     UPDATE entries SET kind = ?, title = ?, text = ?, bytes = ?, count = ?, width = ?, height = ?, thumb = \(thumb),
@@ -213,10 +218,80 @@ final class Store {
 
     /// Case-, diacritic-, width- and ё/е-insensitive substring search in SQLite over `search_text`, keeping RAM flat.
     func search(_ rawQuery: String, deleted: Bool = false) -> Set<Int64> {
+        searchWithPictures(rawQuery).hits
+    }
+
+    /// The search's hits, and among them those found by their pictures' text alone (their rows show the picture's
+    /// line in place of the title). One pass over each table: a third over both cost a frame with 1 000 pictures.
+    func searchWithPictures(_ rawQuery: String) -> (hits: Set<Int64>, byPicture: Set<Int64>) {
         let q = Data(fold(rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)))
-        guard !q.isEmpty else { return [] }
-        let ids = query("SELECT entry FROM search_text WHERE instr(folded, ?) > 0", [q], { int($0, 0) })
-        return Set(ids)
+        guard !q.isEmpty else { return ([], []) }
+        let text = Set(query("SELECT entry FROM search_text WHERE instr(folded, ?) > 0", [q], { int($0, 0) }))
+        let pictures = Set(pictureHits(q)).subtracting(text)
+        return (text.union(pictures), pictures)
+    }
+
+    // MARK: text in pictures (picturetext.swift)
+
+    /// Entries whose pictures' text holds the folded query, read for the entry's present content only.
+    private func pictureHits(_ q: Data) -> [Int64] {
+        query("""
+            SELECT p.entry FROM picture_text p JOIN entries e ON e.id = p.entry AND e.digest = p.digest
+            WHERE instr(p.folded, ?) > 0
+            """, [q], { int($0, 0) })
+    }
+
+    /// The text read in an entry's pictures; nil when they have not been read (or the entry holds none).
+    func pictureText(_ id: Int64) -> String? {
+        query("SELECT p.text FROM picture_text p JOIN entries e ON e.id = p.entry AND e.digest = p.digest WHERE p.entry = ?",
+              [id], { colText($0, 0) ?? "" }).first
+    }
+
+    /// Entries with pictures whose present content has not been read yet, newest first.
+    func picturesToRead(limit: Int, skipping: Set<Int64> = []) -> [Int64] {
+        let skip = skipping.isEmpty ? "" : "AND id NOT IN (\(skipping.map { "\($0)" }.joined(separator: ",")))"
+        return query("""
+            SELECT id FROM entries e WHERE deleted IS NULL AND kind IN ('image', 'files') \(skip)
+            AND NOT EXISTS (SELECT 1 FROM picture_text p WHERE p.entry = e.id AND p.digest = e.digest)
+            ORDER BY copied DESC, id DESC LIMIT ?
+            """, [limit], { int($0, 0) })
+    }
+
+    /// Whether this entry still has pictures to read (gone, deleted or read already: no).
+    func needsPictureText(_ id: Int64) -> Bool {
+        !query("""
+            SELECT 1 FROM entries e WHERE id = ? AND deleted IS NULL AND kind IN ('image', 'files')
+            AND NOT EXISTS (SELECT 1 FROM picture_text p WHERE p.entry = e.id AND p.digest = e.digest)
+            """, [id], { _ in 1 }).isEmpty
+    }
+
+    /// The pictures of an entry as kept, in item order, with the digest of the content they belong to: a copied
+    /// picture's PNG; in a copy of files, only a file's own picture that came with it as image data (Pixlift's screenshots
+    /// and recordings' frames carry it): the files themselves are never opened, so no folder permission is ever asked.
+    func pictureSources(_ id: Int64) -> (digest: String, pictures: [Rep])? {
+        guard let e = entries(where: "id = ?", [id], includeText: false).first else { return nil }
+        // Finder's copy of a file carries the file's icon as picture data (model.swift, prepare), not the picture.
+        if e.kind == .files && e.app == "com.apple.finder" { return (e.digest, []) }
+        let png = NSPasteboard.PasteboardType.png.rawValue, furl = NSPasteboard.PasteboardType.fileURL.rawValue
+        var out: [Rep] = []
+        for item in reps(id) {
+            guard let pic = item.first(where: { $0.type == png }) else { continue }
+            if e.kind == .files {
+                guard let u = item.first(where: { $0.type == furl }).flatMap(data).flatMap({ String(data: $0, encoding: .utf8) })
+                        .flatMap(URL.init(string:)),
+                      let t = UTType(filenameExtension: u.pathExtension), t.conforms(to: .image) else { continue }
+            }
+            out.append(pic)
+        }
+        return (e.digest, out)
+    }
+
+    /// Keeps what was read in an entry's pictures ("" for none), only while the entry still holds that content.
+    func setPictureText(_ id: Int64, digest: String, text: String) {
+        run("""
+            INSERT OR REPLACE INTO picture_text(entry, digest, text, folded)
+            SELECT id, ?, ?, ? FROM entries WHERE id = ? AND digest = ?
+            """, [digest, text, Data(fold(text)), id, digest])
     }
 
     /// Read-only off-main-thread batch text fetch (used by TextStats.prepare so WAL readers never contend with writes).

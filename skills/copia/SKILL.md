@@ -30,11 +30,11 @@ defaults read /Applications/Copia.app/Contents/Info CFBundleShortVersionString
    copia-cli list 10 --kind image --json
    ```
    Valid kinds: `text`, `link`, `color`, `image`, `files`, `other`.
-2. **Search clipboard history** (case-, diacritic-, and `ё`/`е`-insensitive):
+2. **Search clipboard history** (case-, diacritic-, and `ё`/`е`-insensitive; also the text read in copied pictures, where the matching line is printed and given as `found` in JSON):
    ```sh
    copia-cli search "error 502" --limit 10 --json
    ```
-3. **Read one entry in full** (for images, returns the path to the stored PNG in `~/.local/share/copia/images/`):
+3. **Read one entry in full** (for images, returns the path to the stored PNG in `~/.local/share/copia/images/`; `--json` adds `pictureText`, the text read in its pictures):
    ```sh
    copia-cli get 42
    copia-cli get 42 --json

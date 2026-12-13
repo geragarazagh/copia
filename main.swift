@@ -1,7 +1,8 @@
 // Copia (the name lives in ./build only; Clip until 2026-11-14): a clipboard history for macOS. Every copy is kept, any kind
 // and any size, and given back one or many at once: pick several like files in Finder, ⌘C, and one ⌘V pastes them
 // all, in the order they were picked. Network: Sparkle's daily update check (updates.swift), which asks before
-// installing anything, and the icon of a copied link that brought none (icons.swift). Data: ~/.local/share/copia.
+// installing anything, and the icon of a copied link that brought none (icons.swift). Text in copied pictures is read on
+// this Mac (picturetext.swift). Data: ~/.local/share/copia.
 //
 // Opened by a person it shows the big window; started at login (--login, from the agent in the bundle) or with
 // --background it shows nothing and waits for ⌥⌘C.
@@ -23,6 +24,10 @@ func arg(_ name: String) -> String? { args.firstIndex(of: name).flatMap { $0 + 1
 // --paste-to PID: a fresh copy that sends one ⌘V for Copia when Copia started before its Accessibility grant
 // (paste.swift). It does nothing else and quits.
 if let i = args.firstIndex(of: "--paste-to") { exit(Paster.freshCopy(args[(i + 1)...])) }
+
+// --read-pictures [--check]: the process that reads the text in copied pictures for Copia (picturetext.swift): picture
+// bytes in on stdin, text out on stdout, at background priority; it touches no file and quits when stdin closes.
+if args.contains("--read-pictures") { PictureReader.serve(check: args.contains("--check")) }
 
 // Open at Login: launchd starts this copy with --login; it starts the app through `open -g … --background` and exits,
 // because launchd kills what it started when the agent is unregistered (dev/apps.md, «Open at Login»).

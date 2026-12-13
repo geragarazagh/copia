@@ -3,6 +3,7 @@
 //   clip-tests capture              the monitor on a private named pasteboard
 //   clip-tests links                link titles and pictures from real Safari copies (tests/links), network denied
 //   copia-tests icons                link icons fetched from a local stand-in site (tests/iconserver.py): Safari's pick, what is sent
+//   copia-tests pictures APP         text in copied pictures read for real (tests/pictures.swift; also pictureburst, picturerender)
 //   copia-tests icons-live OUT       the icons of real sites (youtube, music.youtube, geragaraza, github, SVG-only sites) into OUT
 //   clip-tests copy                 the one-write copy on a private named pasteboard: items and types, order, files
 //   clip-tests general              capture and copy on the GENERAL pasteboard, his content saved before and put back
@@ -611,6 +612,7 @@ func unit() {
     orderTests()
     dragTests()
     queueTests()
+    pictureTests()
     // ⌘ shortcuts whatever the layout: a Cyrillic «ф» on the A key is read as «a» (macOS 27.2: ⌘A did nothing).
     do {
         func cmd(_ ch: String, _ code: UInt16) -> NSEvent {
@@ -2444,6 +2446,9 @@ case "copy":
 case "general": general(); finish("general")
 case "links": linkTests(); finish("links")
 case "icons": iconTests(); finish("icons")
+case "pictures" where argv.count == 3: picturesLive(app: argv[2]); finish("pictures")
+case "pictureburst" where argv.count >= 4: pictureBurst(app: argv[2], from: argv[3], count: argv.count > 4 ? Int(argv[4]) ?? 50 : 50); finish("pictureburst")
+case "picturerender" where argv.count == 3: pictureRender(out: argv[2]); exit(0)
 case "icons-live" where argv.count == 3: iconsLive(out: argv[2]); finish("icons-live")
 case "qlcrash": qlCrash(); finish("qlcrash")
 case "migrate" where argv.count == 3:   // opens a copy of a real history with this version's store: counts after migrating

@@ -54,6 +54,8 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private(set) var all: [Entry] = []
     private(set) var shown: [Entry] = []
     private(set) var rows: [Row] = []
+    /// Entries a search found by the text in their pictures, with the line that holds it (picturetext.swift).
+    var found = FoundLines()
     var sel = Selection()
     private var undo: [([Int64], Selection)] = []
     var pending: Int64?
@@ -150,8 +152,9 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         }
         let pool = kindToken.map { k in all.filter { inPane($0, k) } } ?? all
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if q.isEmpty { shown = pool } else {
-            let hit = store.search(q, deleted: false)
+        if q.isEmpty { shown = pool; found.reset("", ids: []) } else {
+            let (hit, byPicture) = store.searchWithPictures(q)
+            found.reset(q, ids: byPicture)
             shown = pool.filter { hit.contains($0.id) }
         }
         var r: [Row] = []
@@ -895,7 +898,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         case .entry(let i):
             let c = t.makeView(withIdentifier: EntryCell.id, owner: nil) as? EntryCell ?? EntryCell()
             let e = shown[i]
-            c.show(e, store: store)
+            c.show(e, store: store, found: found.line(e.id, store: store))
             c.shortcut = showsDigits ? visibleEntryIDs().firstIndex(of: e.id).map { keys.pick.symbol + String($0 + 1) } : nil
             let (on, n) = rowLook(i)
             c.update(selected: on, badge: n, focused: focused)

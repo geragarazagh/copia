@@ -351,7 +351,7 @@ final class IconsView: NSObject, ItemsView, NSCollectionViewDataSource, NSCollec
         let it = c.makeItem(withIdentifier: IconItem.id, for: p) as! IconItem
         if let o = owner {
             let e = sections[p.section].1[p.item]
-            it.show(e, store: o.store, side: cellSide, deleted: o.pane == .deleted)
+            it.show(e, store: o.store, side: cellSide, deleted: o.pane == .deleted, found: o.foundShort.line(e.id, store: o.store))
             it.badge(gridBadge(o.order.count > 1 ? o.order.firstIndex(of: e.id).map { $0 + 1 } : nil))
         }
         return it
@@ -483,15 +483,19 @@ final class IconItem: NSCollectionViewItem {
     func redrawPicture(store: Store) {
         if let e = entry { picture.image = Thumbs.shared.thumb(e, store: store, side: (side / 16).rounded(.up) * 16) }
     }
-    func show(_ e: Entry, store: Store, side s: CGFloat, deleted: Bool) {
+    /// The line of the entry's pictures a search found, shown in place of the title (picturetext.swift).
+    private var found: FoundLine?
+
+    func show(_ e: Entry, store: Store, side s: CGFloat, deleted: Bool, found f: FoundLine? = nil) {
         entry = e
         side = s
+        found = f
         picture.image = Thumbs.shared.thumb(e, store: store, side: (s / 16).rounded(.up) * 16)
         name.stringValue = shownTitle(e)
         // In Recently Deleted each item says how long it stays, as Photos and Notes count the days down there.
         meta.stringValue = deleted ? daysLeft(e) : metaFacts(e, short: true)
+        update()   // first: a found line replaces the name, and the layout measures the text shown
         layout()
-        update()
     }
 
     func badge(_ n: Int?) { badgeV.number = n; badgeV.isHidden = n == nil }
@@ -521,6 +525,13 @@ final class IconItem: NSCollectionViewItem {
         plate.color = isSelected ? NSColor.labelColor.withAlphaComponent(0.1) : nil
         titleBack.color = isSelected ? (key ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor) : nil
         name.textColor = isSelected && key ? .alternateSelectedControlTextColor : .labelColor
+        if let found, let font = name.font {
+            let t = NSMutableAttributedString(attributedString: foundTitle(found, font: font, color: name.textColor ?? .labelColor))
+            let p = NSMutableParagraphStyle()
+            p.alignment = .center; p.lineBreakMode = .byWordWrapping
+            t.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: t.length))
+            name.attributedStringValue = t
+        }
     }
 }
 
@@ -678,6 +689,7 @@ final class ListView: NSObject, ItemsView, NSTableViewDataSource, NSTableViewDel
             let cell = t.makeView(withIdentifier: NameCell.id, owner: nil) as? NameCell ?? NameCell()
             cell.icon.image = Thumbs.shared.thumb(e, store: o.store, side: 16)
             cell.textField?.stringValue = shownTitle(e).replacingOccurrences(of: "\n", with: " ")
+            cell.found = o.found.line(e.id, store: o.store)
             cell.badge.number = gridBadge(o.order.count > 1 ? o.order.firstIndex(of: e.id).map { $0 + 1 } : nil)
             cell.badge.isHidden = cell.badge.number == nil
             return cell
@@ -746,6 +758,13 @@ final class NameCell: NSTableCellView {
     static let id = NSUserInterfaceItemIdentifier("name")
     let icon = NSImageView()
     let badge = badgeView()
+    /// The line of the entry's pictures a search found, shown in place of the name (picturetext.swift).
+    var found: FoundLine? { didSet { showFound() } }
+    override var backgroundStyle: NSView.BackgroundStyle { didSet { showFound() } }
+    private func showFound() {
+        guard let found, let l = textField, let font = l.font else { return }
+        l.attributedStringValue = foundTitle(found, font: font, color: backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : .labelColor)
+    }
     init() {
         super.init(frame: .zero)
         identifier = Self.id

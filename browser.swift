@@ -144,6 +144,9 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     /// The selection in the order it was picked (the paste order), as the panel's badges show it.
     private(set) var order: [Int64] = []
     var query = ""
+    /// Entries the search found by the text in their pictures, with the line that holds it: as a list row shows it, and
+    /// cut closer to the match for an icon's two short lines (picturetext.swift).
+    var found = FoundLines(), foundShort = FoundLines(lead: foundLeadShort)
     var pasteboard = NSPasteboard.general
     private(set) var contentMin: CGFloat = IconsView.width(columns: 5, iconSize: 64)
     private(set) var minHeight: CGFloat = 52 + SettingsView.columnHeight
@@ -412,10 +415,10 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         all = store.entries(deleted: pane == .deleted)
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var list = all.filter { inPane($0, pane) }
-        if !q.isEmpty {
-            let hit = store.search(q, deleted: pane == .deleted)
-            list = list.filter { hit.contains($0.id) }
-        }
+        let (hit, byPicture) = store.searchWithPictures(q)
+        found.reset(q, ids: byPicture)
+        foundShort.reset(q, ids: byPicture)
+        if !q.isEmpty { list = list.filter { hit.contains($0.id) } }
         shown = sorted(list)
         let ids = Set(shown.map(\.id))
         order.removeAll { !ids.contains($0) }

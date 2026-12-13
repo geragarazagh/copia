@@ -9,6 +9,7 @@ Local macOS clipboard manager in plain Swift + AppKit + SQLite WAL (`~/.local/sh
 - `finderpictures.swift` — a file's picture as Finder draws it (Quick Look thumbnails in icon mode, the file's icon until and unless one comes). One file kept in step across the author's apps: change it here and in each copy.
 - `store.swift` — SQLite WAL store (`copia.sqlite`, `0700`/`0600`) with `entries`, `reps` (`ON DELETE CASCADE`), `originals`, `settings`, content-addressed `images/` & `blobs/`.
 - `model.swift`, `capture.swift`, `link.swift` — pasteboard snapshots, deduplication (`contentKey`), link cards from the copy itself (`com.apple.linkpresentation.metadata`, read with no network).
+- `ocr.swift`, `picturetext.swift` — text in copied pictures for the search: Pixlift's Vision recognition (kept in step with Pixlift's `ocr.swift`) run once per picture in a background-priority child process (`Copia --read-pictures`, picture bytes on stdin, text on stdout), stored in `picture_text`; old history only on a quiet Mac on power; a match shows its line on the find highlight.
 - `icons.swift` — a link's tab icon (Safari's pick) fetched when the copy carried none: one page head and one icon file, ephemeral session, no cookies.
 - `copy.swift`, `paste.swift` — one-write multi-paste (`writeObjects`), concealed/host-only preservation, `CGEventPostToPid` + `--paste-to PID` fresh-process TCC helper.
 - `panel.swift`, `place.swift`, `rows.swift`, `preview.swift`, `motion.swift` — Spotlight-style `⌥⌘C` panel, 15 Grids-aligned places with soft-magnet drag, `memmem` parallel search, Quick Look/editable preview.
@@ -24,6 +25,7 @@ Local macOS clipboard manager in plain Swift + AppKit + SQLite WAL (`~/.local/sh
 ## Invariants
 
 - **Privacy**: concealed password-manager items (`concealed = 1`) always stay concealed and `currentHostOnly` when copied back; CLI hides them unless `--include-concealed` is passed.
-- **Network**: Sparkle's EdDSA-verified appcast and the link icon fetch of `icons.swift` (the site of a copied link gets a plain request for its page head and icon), nothing else; no telemetry, no analytics.
+- **Network**: Sparkle's EdDSA-verified appcast and the link icon fetch of `icons.swift` (the site of a copied link gets a plain request for its page head and icon), nothing else; no telemetry, no analytics. Text in pictures is read on the Mac (Vision), never sent.
+- **No new permission**: picture text is read only from picture bytes Copia already keeps; the files of a Finder copy are never opened.
 - **UI**: English-only, Liquid Glass on macOS 26+, system accent colour, minimum big-window size `890 × 708 pt` without scrollbars in Settings.
 - **Customizing locally**: edit source, run `./build`, replace `/Applications/Copia.app` (your database in `~/.local/share/copia` stays intact).

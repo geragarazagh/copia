@@ -611,10 +611,20 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
             return hit.contains(e.id)
         }
         let slice = Array(matches.prefix(limit))
-        if json { cliJSON(slice.map { entryDict($0, dir: dataDir) }) }
+        // Found by the text in its pictures: the line that holds the query, as the panel's row shows it.
+        let byPicture = s.searchWithPictures(query).byPicture
+        var found: [Int64: String] = [:]
+        for e in slice where byPicture.contains(e.id) { found[e.id] = s.pictureText(e.id).flatMap { foundLine($0, query)?.text } }
+        if json {
+            cliJSON(slice.map { e in
+                var d = entryDict(e, dir: dataDir)
+                if let f = found[e.id] { d["found"] = f }
+                return d
+            })
+        }
         let fmt = ISO8601DateFormatter()
         for e in slice {
-            print("\(e.id)\t\(fmt.string(from: e.copied))\t\(e.kind.rawValue)\t\(cleanOneLine(e.text.isEmpty ? e.title : e.text))")
+            print("\(e.id)\t\(fmt.string(from: e.copied))\t\(e.kind.rawValue)\t\(cleanOneLine(found[e.id] ?? (e.text.isEmpty ? e.title : e.text)))")
         }
         exit(0)
 
@@ -631,7 +641,11 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         let s = openCliStore(dataDir)
         guard let e = s.entry(id) else { cliFail("No entry with id \(id).") }
         if e.concealed && !includeConcealed { cliFail("Entry \(id) is concealed (pass --include-concealed to read it).") }
-        if json { cliJSON(entryDict(e, dir: dataDir, full: true)) }
+        if json {
+            var d = entryDict(e, dir: dataDir, full: true)
+            if let t = s.pictureText(id), !t.isEmpty { d["pictureText"] = t }
+            cliJSON(d)
+        }
         if e.kind == .image, let thumb = e.thumb {
             print(dataDir.appendingPathComponent(thumb).path)
         } else {

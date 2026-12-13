@@ -49,8 +49,12 @@ final class EntryCell: NSTableCellView {
     private var thumbWatch: NSObjectProtocol?
     deinit { if let thumbWatch { NotificationCenter.default.removeObserver(thumbWatch) } }
 
-    func show(_ e: Entry, store: Store) {
+    /// The line of the entry's pictures that a search found (picturetext.swift), shown in place of the title.
+    private(set) var found: FoundLine?
+
+    func show(_ e: Entry, store: Store, found: FoundLine? = nil) {
         shownEntry = e; shownStore = store
+        self.found = found
         thumb.image = Thumbs.shared.thumb(e, store: store, side: rowPicture)
         // A file's Quick Look picture comes later, off the main thread (Thumbs.finderThumbs): the row takes it then.
         if thumbWatch == nil {
@@ -62,6 +66,12 @@ final class EntryCell: NSTableCellView {
         appIcon.image = Thumbs.shared.app(e.app)
         title.stringValue = shownTitle(e)
         meta.stringValue = metaText(e)
+        showFound()
+    }
+
+    private func showFound() {
+        guard let found, let font = title.font else { return }
+        title.attributedStringValue = foundTitle(found, font: font, color: selected && focused ? .alternateSelectedControlTextColor : .labelColor)
     }
 
     /// Spotlight's row: the picture, then the name over one grey line of facts, both ending in «…» before the
@@ -80,6 +90,7 @@ final class EntryCell: NSTableCellView {
         selected = s; focused = f
         let strong = s && f
         title.textColor = strong ? .alternateSelectedControlTextColor : .labelColor
+        showFound()
         meta.textColor = strong ? .alternateSelectedControlTextColor.withAlphaComponent(0.8) : .secondaryLabelColor
         // The paste order of a set of two or more: a plain number at the row's end, in the row's own text colour, where
         // the copying app's icon sits (his pick 2026-11-14 ~19:05 of four variants; 0.4's accent circles are gone:
@@ -102,6 +113,7 @@ final class EntryCell: NSTableCellView {
     // Tests: what the row shows.
     var titleFrame: NSRect { title.frame }
     var titleText: String { title.stringValue }
+    var titleAttributed: NSAttributedString { title.attributedStringValue }
     var numberShown: String? { number.isHidden ? nil : number.stringValue }
 }
 
@@ -147,6 +159,7 @@ final class KindCell: NSTableCellView {
     }
 
     var titleText: String { title.stringValue }
+    var titleAttributed: NSAttributedString { title.attributedStringValue }
 }
 
 /// The kind picked with «/», before the search text: a soft capsule with the kind's symbol and name, as the search

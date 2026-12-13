@@ -132,6 +132,7 @@ final class App: NSObject, NSApplicationDelegate {
                     let id = self.store.add(e, items)
                     self.queue.add([id])
                     if e.kind == .link, let saved = self.store.entry(id) { SiteIcons.shared.want(saved) }
+                    PictureText.shared.want(id, kind: e.kind)
                     self.reloadSoon()
                 }
             }
@@ -141,6 +142,16 @@ final class App: NSObject, NSApplicationDelegate {
             SiteIcons.shared.store = store
             SiteIcons.shared.changed = { [weak self] id in Thumbs.shared.forget(id); self?.reloadSoon() }
         }
+        // Text in copied pictures, read on this Mac in a background process (picturetext.swift); a search on screen is run
+        // again when a picture's text comes, so a match shows up while the person looks.
+        PictureText.shared.found = { [weak self] _ in
+            guard let self else { return }
+            if !self.panel.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || (self.browser.isVisible && !self.browser.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                self.reloadSoon()
+            }
+        }
+        PictureText.shared.start(store: store)
         if !trial { monitor.start() }
         listenForCLI()
         if trial { listenForTrialMouse() }
