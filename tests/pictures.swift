@@ -2,6 +2,8 @@
 //   pictureTests()                      in `unit`: the store's side, the found line, search speed with pictures' text
 //   copia-tests pictures APP            real reading by APP's `--read-pictures`: ru, uk, en; old pictures wait for a
 //                                       quiet Mac; a stalled reader; background priority; the reader leaves
+//   copia-tests readerfaults APP [CASE]  readers that die, stall, fail or lose their parent; pictures too small to
+//                                       read: the app outlives them, the queue goes on (review of 2026-12-13)
 //   copia-tests pictureburst APP DIR [N]  N (50) pictures of DIR copied one after another, as a burst of screenshots:
 //                                       the reader's CPU (efficiency and performance cores), energy, memory; the app's
 //   copia-tests picturerender OUT       a panel row and a big-window icon and list row of a match, light and dark, drawn
@@ -84,6 +86,18 @@ func pictureTests() {
     let g = foundLine("Самолёт вылетает в 10:40", "самолет")!
     check((g.text as NSString).substring(with: g.match) == "Самолёт" && !g.text.hasPrefix("…"), "ё/е and case in the found line")
     check(foundLine("nothing here", "zzz") == nil, "no line without the query")
+    // A long word before the match: the cut goes into it rather than back to its start, or the match leaves the row.
+    let url = foundLine("GET https://api.example.com/v2/accounts/12345/invoices/total", "total")!
+    check((url.text as NSString).substring(with: url.match) == "total" && url.match.location <= foundLead + 1,
+          "a match after a long word stays in the row's first characters (\(url.text), at \(url.match.location))")
+    let icon = foundLine("Підтвердження заборгованості перед постачальником оплачено", "оплачено", lead: foundLeadShort)!
+    check((icon.text as NSString).substring(with: icon.match) == "оплачено" && icon.match.location <= foundLeadShort + 1,
+          "in an icon's two lines too (\(icon.text), at \(icon.match.location))")
+    // A query longer than the shown line (the field takes 1 000 characters): the part in sight is highlighted.
+    let words400 = (0..<60).map { "слово\($0)" }.joined(separator: " ")
+    let longQ = foundLine("Начало " + words400 + " конец", words400)!
+    check(longQ.match.length > 0 && NSMaxRange(longQ.match) <= (longQ.text as NSString).length,
+          "a match running past the shown line is highlighted as far as it shows (\(longQ.match), \((longQ.text as NSString).length))")
     let t = foundTitle(g, font: .systemFont(ofSize: 14), color: .labelColor)
     var r = NSRange()
     check(t.attribute(.backgroundColor, at: 0, effectiveRange: &r) as? NSColor == NSColor.findHighlightColor && r == g.match,
@@ -238,6 +252,134 @@ func picturesLive(app: String) {
     check(s.pictureText(bad) == nil && s.needsPictureText(bad), "the stalled picture stays unread for the next start")
     check(wait(PictureText.linger + 8) { pt.readerPID == nil }, "the stalled reader was ended")
     try? FileManager.default.removeItem(at: dir)
+}
+
+/// Random pixels as a PNG: no text, and megabytes, far past the 64 KB a pipe holds.
+func noisePicture(_ side: Int) -> Data {
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
+                               hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    arc4random_buf(rep.bitmapData!, rep.bytesPerRow * side)
+    return rep.representation(using: .png, properties: [:])!
+}
+
+/// Readers that break, and pictures a reader cannot read: the app (here this test process) must outlive every one,
+/// and the queue go on. Each case on a store of its own; CASE runs one (a case that hangs the old code alone).
+func readerFaults(app: String, only: String?) {
+    let real = URL(fileURLWithPath: app).appendingPathComponent("Contents/MacOS/Copia")
+    let pt = PictureText.shared
+    pt.mayReadOld = { false }
+    PictureText.linger = 1
+    PictureText.timeout = 3
+    let bin = tmpDir("readers")
+    func script(_ name: String, _ body: String) -> URL {
+        let u = bin.appendingPathComponent(name)
+        try! body.write(to: u, atomically: true, encoding: .utf8)
+        chmod(u.path, 0o755)
+        return u
+    }
+    let big = noisePicture(900)
+    func run(_ name: String, _ body: (Store) -> Void) {
+        guard only == nil || only == name else { return }
+        print("case \(name)")
+        let dir = tmpDir("fault-\(name)")
+        let s = try! Store(dir: dir)
+        pt.start(store: s)
+        body(s)
+        _ = wait(PictureText.linger + 5) { pt.readerPID == nil }
+        try? FileManager.default.removeItem(at: dir)
+    }
+    func copy(_ s: Store, _ items: [Data]) -> Int64 {
+        let (e, it) = prepare(Snapshot(items: items.map { [Rep(type: png, data: $0)] }, source: "com.geragaraza.pixlift"), dir: s.dir, at: Date())!
+        let id = s.add(e, it)
+        pt.want(id, kind: e.kind)
+        return id
+    }
+
+    // A reader that dies before it reads: writing a picture into its closed pipe must not kill the app (SIGPIPE).
+    run("dies") { s in
+        pt.executable = URL(fileURLWithPath: "/usr/bin/true")
+        let id = copy(s, [big])
+        check(waitReading(30), "a reader that dies: the queue goes on, the app lives")
+        check(s.needsPictureText(id), "its picture stays unread for the next start")
+    }
+    // A reader that never reads its input (stuck at its start or in the self-test): the write of a picture bigger
+    // than a pipe holds must end at the picture's limit, not wait for ever.
+    let sleeper = script("sleeper", "#!/bin/sh\nexec /bin/sleep 600\n")
+    run("stalls") { s in
+        pt.executable = sleeper
+        let id = copy(s, [big])
+        let t0 = Date()
+        check(waitReading(4 * PictureText.timeout + 10), "a reader that never reads: given up within the limit (\(Int(Date().timeIntervalSince(t0))) s)")
+        check(s.needsPictureText(id), "its picture stays unread for the next start")
+    }
+    // The self-test is marked done only once a reader started for it has answered: a reader killed during it runs
+    // it again in the next process.
+    run("check") { s in
+        pt.executable = sleeper
+        _ = copy(s, [textPicture(["first"])])
+        check(waitReading(4 * PictureText.timeout + 10), "the stalled reader is given up")
+        check(s.setting("pictures.checked") == nil, "a self-test that never answered is not marked done (\(s.setting("pictures.checked") ?? "nil"))")
+        pt.executable = real
+        PictureText.timeout = 120
+        let id = copy(s, [textPicture(["Second copy after the self-test"])])
+        check(waitReading(300) && s.pictureText(id)?.contains("Second") == true, "the next reader reads (\(s.pictureText(id) ?? "nil"))")
+        check(s.setting("pictures.checked") == pictureCheckStamp(), "and its self-test is marked done")
+        PictureText.timeout = 3
+    }
+    // Vision failing on a picture: tried again in a new process, as the reader's comment says.
+    let log = bin.appendingPathComponent("pids").path
+    let failing = script("failing", """
+        #!/usr/bin/perl
+        $| = 1; binmode STDIN; binmode STDOUT;
+        while (read(STDIN, my $w, 4) == 4) {
+            my $n = unpack("V", $w); my $got = 0;
+            while ($got < $n) { my $r = read(STDIN, my $b, $n - $got); last if !$r; $got += $r }
+            open(my $f, ">>", "\(log)"); print $f "$$\\n"; close($f);
+            print "\\xff\\xff\\xff\\xff";
+        }
+        """)
+    run("fails") { s in
+        pt.executable = failing
+        let id = copy(s, [textPicture(["fails"])])
+        check(waitReading(30), "a failing reader: the queue goes on")
+        let pids = Set(((try? String(contentsOfFile: log, encoding: .utf8)) ?? "").split(separator: "\n"))
+        check(pids.count == 2, "the second try in a new process (\(pids.count) processes)")
+        check(s.needsPictureText(id), "the picture stays unread for the next start")
+    }
+    // A picture too small to hold text (a tracking pixel, a divider) beside one that holds it: the text is kept.
+    run("tiny") { s in
+        pt.executable = real
+        PictureText.timeout = 120
+        let tiny = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
+                                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            .representation(using: .png, properties: [:])!
+        let id = copy(s, [tiny, textPicture(["Invoice beside a tracking pixel"]), Data("not a picture".utf8)])
+        check(waitReading(300), "a copy with a tiny picture is read")
+        check(s.pictureText(id)?.contains("Invoice") == true, "the readable picture's text is kept (\(s.pictureText(id) ?? "nil"))")
+        PictureText.timeout = 3
+    }
+    // Copia quits or crashes while its reader works: the reader goes with it, not minutes later.
+    if only == nil || only == "orphan" {
+        print("case orphan")
+        let p = Process(), out = Pipe(), input = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // The reader's input stays open (a background job's would be /dev/null): only its parent's end can end it.
+        p.arguments = ["-c", "\"$0\" --read-pictures --check <&3 & echo $!; exec /bin/sleep 600", real.path]
+        p.standardOutput = out; p.standardInput = input
+        // fd 3 of the shell: the input pipe, handed to the reader as its stdin.
+        p.arguments![1] = "exec 3<&0; " + p.arguments![1]
+        try! p.run()
+        let line = String(decoding: out.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let child = Int32(line) ?? 0
+        _ = wait(1) { false }
+        check(child > 0 && kill(child, 0) == 0, "the reader runs under its parent (\(line))")
+        kill(p.processIdentifier, SIGKILL); p.waitUntilExit()
+        let gone = wait(5) { kill(child, 0) != 0 }
+        check(gone, "the reader ends with its parent")
+        if !gone { kill(child, SIGKILL) }
+        try? input.fileHandleForWriting.close()
+    }
+    try? FileManager.default.removeItem(at: bin)
 }
 
 /// A burst of screenshots copied one after another, as Pixlift or ⇧⌃⌘4 would put them on the clipboard.

@@ -3,7 +3,7 @@
 //   clip-tests capture              the monitor on a private named pasteboard
 //   clip-tests links                link titles and pictures from real Safari copies (tests/links), network denied
 //   copia-tests icons                link icons fetched from a local stand-in site (tests/iconserver.py): Safari's pick, what is sent
-//   copia-tests pictures APP         text in copied pictures read for real (tests/pictures.swift; also pictureburst, picturerender)
+//   copia-tests pictures APP         text in copied pictures read for real (tests/pictures.swift; also readerfaults, pictureburst, picturerender)
 //   copia-tests icons-live OUT       the icons of real sites (youtube, music.youtube, geragaraza, github, SVG-only sites) into OUT
 //   clip-tests copy                 the one-write copy on a private named pasteboard: items and types, order, files
 //   clip-tests general              capture and copy on the GENERAL pasteboard, his content saved before and put back
@@ -2447,6 +2447,7 @@ case "general": general(); finish("general")
 case "links": linkTests(); finish("links")
 case "icons": iconTests(); finish("icons")
 case "pictures" where argv.count == 3: picturesLive(app: argv[2]); finish("pictures")
+case "readerfaults" where argv.count >= 3: readerFaults(app: argv[2], only: argv.count > 3 ? argv[3] : nil); finish("readerfaults")
 case "pictureburst" where argv.count >= 4: pictureBurst(app: argv[2], from: argv[3], count: argv.count > 4 ? Int(argv[4]) ?? 50 : 50); finish("pictureburst")
 case "picturerender" where argv.count == 3: pictureRender(out: argv[2]); exit(0)
 case "icons-live" where argv.count == 3: iconsLive(out: argv[2]); finish("icons-live")
