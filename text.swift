@@ -43,20 +43,20 @@ func grouped(_ n: Int) -> String { groupFormat.string(from: NSNumber(value: n)) 
 // The formatters are made once: a new NumberFormatter or DateFormatter per call (every row's time, every count) loads
 // ICU's locale data each time, and rows drawn during a clipboard storm spent 0.3-0.7 s of main thread on it (stress
 // runs 2026-11-27). Formatting with a formatter that is not changed afterwards is thread-safe.
-private nonisolated(unsafe) let groupFormat: NumberFormatter = {
+private let groupFormat: NumberFormatter = {
     let f = NumberFormatter(); f.numberStyle = .decimal; f.locale = uiLocale; return f
 }()
-private nonisolated(unsafe) let sizeFormats: [NumberFormatter] = (0...1).map { u in
+private let sizeFormats: [NumberFormatter] = (0...1).map { u in
     let f = NumberFormatter(); f.locale = uiLocale; f.minimumFractionDigits = 0; f.maximumFractionDigits = u; return f
 }
-private nonisolated(unsafe) let timeFormat: DateFormatter = {
+private let timeFormat: DateFormatter = {
     let f = DateFormatter()
     f.locale = .autoupdatingCurrent   // keeps the person's own 12/24-hour choice
     f.dateStyle = .none
     f.timeStyle = .short
     return f
 }()
-private nonisolated(unsafe) let dayFormats: (near: DateFormatter, thisYear: DateFormatter, before: DateFormatter) = {
+private let dayFormats: (near: DateFormatter, thisYear: DateFormatter, before: DateFormatter) = {
     let near = DateFormatter(), thisYear = DateFormatter(), before = DateFormatter()
     for f in [near, thisYear, before] { f.locale = uiLocale }
     near.doesRelativeDateFormatting = true; near.dateStyle = .medium; near.timeStyle = .none

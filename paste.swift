@@ -47,9 +47,9 @@ final class Paster {
         guard allowed() else {
             // Maybe turned on since Copia started: a fresh copy knows.
             let fresh = self.fresh
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let ok = fresh()
-                DispatchQueue.main.async { [weak self] in
+                DispatchQueue.main.async {
                     guard let self else { return }
                     if ok { Paster.allowedFresh = true; self.deliver(app) } else { self.denied() }
                 }

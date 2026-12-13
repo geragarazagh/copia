@@ -230,9 +230,9 @@ final class SettingsView: FlippedLayout {
         access.allowed = Paster().allowed()
         // Turned on since Copia started: only a fresh copy of Copia can tell (paste.swift).
         if !access.allowed && !trialDeny {
-            DispatchQueue.global(qos: .utility).async {
+            DispatchQueue.global(qos: .utility).async { [weak self] in
                 guard Paster.runFresh(pid: 0) else { return }
-                DispatchQueue.main.async { [weak self] in Paster.allowedFresh = true; self?.access.allowed = true }
+                DispatchQueue.main.async { Paster.allowedFresh = true; self?.access.allowed = true }
             }
         }
         let clashes = keyClashes(show: o.store.hotKey, queue: o.store.queueKey, keys: k)
