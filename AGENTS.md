@@ -25,7 +25,7 @@ Local macOS clipboard manager in plain Swift + AppKit + SQLite WAL (`~/.local/sh
 ## Invariants
 
 - **Privacy**: concealed password-manager items (`concealed = 1`) always stay concealed and `currentHostOnly` when copied back; CLI hides them unless `--include-concealed` is passed.
-- **Network**: Sparkle's EdDSA-verified appcast and the link icon fetch of `icons.swift` (the site of a copied link gets a plain request for its page head and icon), nothing else; no telemetry, no analytics. Text in pictures is read on the Mac (Vision), never sent.
+- **Network**: Sparkle's EdDSA-verified appcast and the link icon fetch of `icons.swift` (the site of a copied link gets a plain request for its page head and icon; public addresses only, never for a password manager's copy), nothing else; no telemetry, no analytics. Text in pictures is read on the Mac (Vision), never sent.
 - **No new permission**: picture text is read only from picture bytes Copia already keeps; the files of a Finder copy are never opened.
 - **UI**: English-only, Liquid Glass on macOS 26+, system accent colour, minimum big-window size `890 × 708 pt` without scrollbars in Settings.
 - **Customizing locally**: edit source, run `./build`, replace `/Applications/Copia.app` (your database in `~/.local/share/copia` stays intact).
