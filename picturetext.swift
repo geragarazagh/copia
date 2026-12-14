@@ -148,8 +148,11 @@ final class PictureProcess: @unchecked Sendable {   // used only on PictureText'
         var limit = timeout
         if !running { start(check: check); if check { limit = max(timeout, checkTimeout); checking = true } }
         guard let toChild, let fromChild else { return nil }
+        // The length goes as 4 bytes: a picture of 4 GB or more would trap here and take Copia down at every start
+        // (security pass 2026-12-14). Such a picture counts as one with no text.
+        guard let count = UInt32(exactly: picture.count) else { return "" }
         let end = Date().addingTimeInterval(limit)
-        var frame = word(UInt32(picture.count)); frame.append(picture)
+        var frame = word(count); frame.append(picture)
         guard writeAll(toChild, frame, until: end) else { stop(); return nil }
         guard let n = readWord(fromChild, until: end) else { stop(); return nil }
         if checking { checking = false; checked = true }   // any answer: the self-test before it is done

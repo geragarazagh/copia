@@ -48,14 +48,24 @@ func iconPage(_ address: String, pageLoaded: Bool) -> URL? {
 /// The icons a page's head declares for a tab (rel tokens holding «icon» itself: not apple-touch-icon, mask-icon or
 /// fluid-icon), in the page's order, addresses resolved against <base href> and the page.
 func declaredIcons(_ html: String, page: URL) -> [DeclaredIcon] {
-    guard let tag = try? NSRegularExpression(pattern: "<(link|base)\\b([^>]*)>", options: .caseInsensitive),
-          let attr = try? NSRegularExpression(pattern: "([a-zA-Z-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))")
+    guard let attr = try? NSRegularExpression(pattern: "([a-zA-Z-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))")
     else { return [] }
     var base = page
     var out: [DeclaredIcon] = []
-    for m in tag.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
-        guard let nr = Range(m.range(at: 1), in: html), let ar = Range(m.range(at: 2), in: html) else { continue }
-        let a = String(html[ar])
+    // The <link> and <base> tags are found by hand, in one pass: the regular expression «<(link|base)\b([^>]*)>» of
+    // before scanned to the end from every «<link» with no «>» after it, quadratic in the 512 KB head a page may send
+    // (security pass 2026-12-14). With no «>» after a tag's start no later tag can close either, so the scan ends there.
+    var i = html.startIndex
+    while let lt = html[i...].firstIndex(of: "<") {
+        let start = html.index(after: lt)
+        let nameEnd = html.index(start, offsetBy: 4, limitedBy: html.endIndex) ?? html.endIndex
+        let tagName = html[start..<nameEnd].lowercased()
+        guard tagName == "link" || tagName == "base" else { i = start; continue }
+        if nameEnd < html.endIndex, let c = html[nameEnd].unicodeScalars.first,
+           c == "_" || CharacterSet.alphanumerics.contains(c) { i = nameEnd; continue }   // «<linkx»: another tag
+        guard let gt = html[nameEnd...].firstIndex(of: ">") else { break }
+        let a = String(html[nameEnd..<gt])
+        i = html.index(after: gt)
         var attrs: [String: String] = [:]
         for am in attr.matches(in: a, range: NSRange(a.startIndex..., in: a)) {
             guard let kr = Range(am.range(at: 1), in: a),
@@ -64,7 +74,7 @@ func declaredIcons(_ html: String, page: URL) -> [DeclaredIcon] {
         }
         guard let href = attrs["href"].map({ unescapeAttr($0).trimmingCharacters(in: .whitespacesAndNewlines) }),
               !href.isEmpty else { continue }
-        if html[nr].lowercased() == "base" {
+        if tagName == "base" {
             if out.isEmpty, let b = URL(string: href, relativeTo: page)?.absoluteURL { base = b }
             continue
         }
@@ -108,7 +118,9 @@ func iconPNG(_ d: Data, px: Int = 256) -> Data? {
     var best = 0, bestW = 0
     for i in 0..<CGImageSourceGetCount(src) {
         let p = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any]
-        let w = (p?[kCGImagePropertyPixelWidth] as? Int) ?? 0
+        let w = (p?[kCGImagePropertyPixelWidth] as? Int) ?? 0, h = (p?[kCGImagePropertyPixelHeight] as? Int) ?? 0
+        // A 1 MB file may declare 30 000 × 30 000 pixels; no tab icon is bigger than this, so none is decoded.
+        guard w <= 4096, h <= 4096 else { continue }
         if w > bestW { best = i; bestW = w }
     }
     guard bestW > 0, let cg = CGImageSourceCreateThumbnailAtIndex(src, best, [
@@ -249,7 +261,10 @@ final class SiteIcons {
 
     /// A link entry without an icon gets one when its site has one; asked again for the same entry, nothing happens.
     func want(_ e: Entry) {
-        guard self === SiteIcons.shared, let store, e.kind == .link, e.thumb == nil, tried.insert(e.id).inserted else { return }
+        // A password manager's copy is never looked up: a secret that reads as a host («fluffy.cat») would otherwise go
+        // out in DNS and to that site (security pass 2026-12-14).
+        guard self === SiteIcons.shared, let store, e.kind == .link, !e.concealed, e.thumb == nil,
+              tried.insert(e.id).inserted else { return }
         let loaded = store.reps(e.id).first?.contains { $0.type == NSPasteboard.PasteboardType.linkMetadata.rawValue } == true
         guard let page = iconPage(e.address, pageLoaded: loaded) else { return }
         if let found = known[page] {
@@ -278,13 +293,89 @@ final class SiteIcons {
     }
 }
 
+#if TRIALS
+/// The tests' stand-in site lives on 127.0.0.1 (tests/iconserver.py); only a build with trials may reach it.
+nonisolated(unsafe) var iconsLoopbackForTests = false
+#endif
+
+/// Whether Copia may send a GET to this address for an icon: only to a host on the public internet. A page Copia reads
+/// declares its icons and may redirect anywhere, and no web page may make Copia send a request to this Mac's own
+/// services (127.0.0.1), the router or a printer on the local network (192.168.x.x, a .local name), which answer
+/// requests no browser's page could send them (security pass 2026-12-14). The name is resolved and every address it
+/// gives is checked, so a public name that points at a private address is refused too. A link to a local address
+/// keeps the system's link icon.
+func publicAddress(_ url: URL) -> Bool {
+    guard var host = url.host?.lowercased(), !host.isEmpty else { return false }
+    #if TRIALS
+    if iconsLoopbackForTests && host == "127.0.0.1" { return true }
+    #endif
+    if host.hasPrefix("[") && host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+    while host.hasSuffix(".") { host.removeLast() }
+    if host.isEmpty || host == "localhost" { return false }
+    for suffix in [".localhost", ".local", ".internal", ".home.arpa"] where host.hasSuffix(suffix) { return false }
+    if !host.contains(".") && !host.contains(":") { return false }   // a single name: the local network's
+    var hints = addrinfo(), list: UnsafeMutablePointer<addrinfo>?
+    hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM
+    guard getaddrinfo(host, nil, &hints, &list) == 0, let first = list else { return false }
+    defer { freeaddrinfo(list) }
+    var any = false
+    for p in sequence(first: first, next: { $0.pointee.ai_next }) {
+        guard let sa = p.pointee.ai_addr else { continue }
+        switch Int32(sa.pointee.sa_family) {
+        case AF_INET:
+            let a = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
+            guard publicIPv4(a) else { return false }
+        case AF_INET6:
+            let b = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { s in
+                withUnsafeBytes(of: s.pointee.sin6_addr) { Array($0) }
+            }
+            guard publicIPv6(b) else { return false }
+        default: return false
+        }
+        any = true
+    }
+    return any
+}
+
+/// Not this Mac, not a private or shared network, not link-local, multicast or reserved (RFC 6890).
+func publicIPv4(_ a: UInt32) -> Bool {
+    let blocked: [(UInt32, UInt32)] = [(0x0000_0000, 8), (0x0A00_0000, 8), (0x6440_0000, 10), (0x7F00_0000, 8),
+                                       (0xA9FE_0000, 16), (0xAC10_0000, 12), (0xC000_0000, 24), (0xC0A8_0000, 16),
+                                       (0xC612_0000, 15), (0xE000_0000, 3)]
+    return !blocked.contains { net, bits in a >> (32 - bits) == net >> (32 - bits) }
+}
+
+/// The same for IPv6: not ::, ::1, unique-local fc00::/7, link-local fe80::/10 or multicast ff00::/8; an IPv4 address
+/// carried inside (::ffff:a.b.c.d, NAT64 64:ff9b::a.b.c.d) is judged as IPv4.
+func publicIPv6(_ b: [UInt8]) -> Bool {
+    guard b.count == 16 else { return false }
+    let v4 = { UInt32(b[12]) << 24 | UInt32(b[13]) << 16 | UInt32(b[14]) << 8 | UInt32(b[15]) }
+    if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xFF && b[11] == 0xFF { return publicIPv4(v4()) }
+    if Array(b[0..<12]) == [0, 0x64, 0xFF, 0x9B, 0, 0, 0, 0, 0, 0, 0, 0] { return publicIPv4(v4()) }
+    if b[0..<15].allSatisfy({ $0 == 0 }) { return false }   // :: and ::1
+    if b[0] & 0xFE == 0xFC || (b[0] == 0xFE && b[1] & 0xC0 == 0x80) || b[0] == 0xFF { return false }
+    return true
+}
+
+/// A redirect is followed only to an http(s) address `publicAddress` allows; refused, the request ends with the 3xx,
+/// which `get` takes as no answer.
+final class PublicRedirectsOnly: NSObject, URLSessionTaskDelegate, @unchecked Sendable {   // no state at all
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? {
+        guard let u = request.url, let sc = u.scheme?.lowercased(), ["http", "https"].contains(sc), publicAddress(u)
+        else { return nil }
+        return request
+    }
+}
+
 /// Up to `limit` bytes of a GET, or fewer when `enough` says the rest is not needed; nil on a failed request, an
 /// answer other than 2xx, or more than `limit` where the whole is needed.
 private func get(_ url: URL, accept: String, limit: Int, session: URLSession,
                  enough: ((Data) -> Bool)? = nil) async -> (Data, URL)? {
+    guard publicAddress(url) else { return nil }
     var req = URLRequest(url: url)
     req.setValue(accept, forHTTPHeaderField: "Accept")
-    guard let (bytes, resp) = try? await session.bytes(for: req), let h = resp as? HTTPURLResponse,
+    guard let (bytes, resp) = try? await session.bytes(for: req, delegate: PublicRedirectsOnly()), let h = resp as? HTTPURLResponse,
           (200..<300).contains(h.statusCode) else { return nil }
     var d = Data()
     do {

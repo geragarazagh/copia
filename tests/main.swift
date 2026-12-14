@@ -1741,6 +1741,24 @@ func middle(_ u: URL) -> (Int, Int, Int)? {
 }
 
 func iconTests() {
+    // Only public addresses are fetched (security pass 2026-12-14): this Mac, the local network and names that resolve
+    // to them are refused; public names and addresses pass.
+    for a in ["http://127.0.0.1:8080/", "http://localhost/", "http://[::1]/", "http://192.168.1.1/goform/reboot", "http://10.0.0.1/",
+              "http://172.20.0.1/", "http://169.254.169.254/latest", "http://100.64.0.1/", "http://0.0.0.0/", "http://printer.local/",
+              "http://router/", "http://127.1/", "http://2130706433/", "http://[fe80::1]/", "http://[fd00::1]/", "http://[::ffff:192.168.0.1]/",
+              "http://224.0.0.1/", "http://x.localhost/"] {
+        check(!publicAddress(URL(string: a)!), "not fetched: \(a)")
+    }
+    for a in ["https://8.8.8.8/", "https://1.1.1.1/favicon.ico", "https://[2606:4700:4700::1111]/"] {
+        check(publicAddress(URL(string: a)!), "fetched: \(a)")
+    }
+    // A head of «<link» with no «>» is read in one pass (a regular expression took quadratic time over it).
+    let t0 = Date()
+    let hostile = String(repeating: "<link rel=icon href=/a.png ", count: 20_000)
+    check(declaredIcons(hostile, page: URL(string: "https://e.com/")!).isEmpty && Date().timeIntervalSince(t0) < 1,
+          "a head of unclosed tags: no icons, in \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+    check(declaredIcons("<LINK REL=icon HREF=/u.png><linkx rel=icon href=/no.png><link\nrel=icon href=/n.png>", page: URL(string: "https://e.com/")!)
+          .map(\.url.path) == ["/u.png", "/n.png"], "tag names any case, a longer name is another tag, a new line after the name")
     // Safari's pick from the heads of the real sites, as measured in his Favicon Cache 2026-12-11.
     func pick(_ head: String, _ page: String, dark: Bool = false) -> String {
         let u = URL(string: page)!
@@ -1849,6 +1867,8 @@ func iconTests() {
     defer { srv.terminate() }
     let port = String(decoding: out.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     let site = "http://127.0.0.1:\(port)"
+    iconsLoopbackForTests = true
+    defer { iconsLoopbackForTests = false }
     func requests() -> [(String, [String: String])] {
         ((try? String(contentsOf: root.appendingPathComponent("log.jsonl"), encoding: .utf8)) ?? "").split(separator: "\n").compactMap {
             guard let o = try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] else { return nil }
@@ -1905,6 +1925,15 @@ func iconTests() {
     _ = wait(1) { false }
     check(requests().count == before && st.entry(cid)?.thumb == carried.0.thumb, "an icon carried by the copy stays and nothing is fetched")
     check(!st.setIcon(cid, "images/x.png"), "setIcon never replaces an icon")
+    // A password manager's copy that reads as an address is never looked up (security pass 2026-12-14).
+    let (secret, secretItems) = prepare(Snapshot(items: [[Rep(type: str, data: Data("\(site)/vault/entry".utf8))]], source: nil, concealed: true), dir: dir)!
+    let sid = st.add(secret, secretItems)
+    let beforeSecret = requests().count
+    SiteIcons.shared.want(st.entry(sid)!)
+    _ = wait(1.5) { false }
+    check(st.entry(sid)?.concealed == true && requests().count == beforeSecret && st.entry(sid)?.thumb == nil,
+          "a concealed copy: nothing fetched (\(st.entry(sid).map { "\($0.kind) concealed \($0.concealed) thumb \($0.thumb ?? "nil")" } ?? "gone"))")
+    check(secret.kind == .link, "the concealed address is still a link")
     // Copied again without pictures, a link keeps the icon it took.
     let (bare, bareItems) = prepare(Snapshot(items: [[Rep(type: str, data: Data("\(site)/secret/reset?token=1".utf8)),
                                                        Rep(type: "public.url", data: Data("x".utf8))]], source: nil, concealed: false), dir: dir)!
