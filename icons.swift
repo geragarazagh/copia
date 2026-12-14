@@ -337,11 +337,13 @@ func publicAddress(_ url: URL) -> Bool {
     return any
 }
 
-/// Not this Mac, not a private or shared network, not link-local, multicast or reserved (RFC 6890).
+/// Not this Mac, not a private or shared network, not link-local, multicast or reserved (RFC 6890). 198.18.0.0/15
+/// (benchmarking) passes: proxy apps in «fake IP» mode (Clash, Surge) answer every name with an address from it, and
+/// refusing it would leave their users with no icons at all.
 func publicIPv4(_ a: UInt32) -> Bool {
     let blocked: [(UInt32, UInt32)] = [(0x0000_0000, 8), (0x0A00_0000, 8), (0x6440_0000, 10), (0x7F00_0000, 8),
                                        (0xA9FE_0000, 16), (0xAC10_0000, 12), (0xC000_0000, 24), (0xC0A8_0000, 16),
-                                       (0xC612_0000, 15), (0xE000_0000, 3)]
+                                       (0xE000_0000, 3)]
     return !blocked.contains { net, bits in a >> (32 - bits) == net >> (32 - bits) }
 }
 

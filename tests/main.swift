@@ -1749,7 +1749,7 @@ func iconTests() {
               "http://224.0.0.1/", "http://x.localhost/"] {
         check(!publicAddress(URL(string: a)!), "not fetched: \(a)")
     }
-    for a in ["https://8.8.8.8/", "https://1.1.1.1/favicon.ico", "https://[2606:4700:4700::1111]/"] {
+    for a in ["https://8.8.8.8/", "https://1.1.1.1/favicon.ico", "https://[2606:4700:4700::1111]/", "https://198.18.0.7/"] {
         check(publicAddress(URL(string: a)!), "fetched: \(a)")
     }
     // A head of «<link» with no «>» is read in one pass (a regular expression took quadratic time over it).
