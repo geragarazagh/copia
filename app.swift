@@ -130,6 +130,7 @@ final class App: NSObject, NSApplicationDelegate {
                 guard let (e, items) = prepare(snap, dir: dir) else { return }
                 DispatchQueue.main.async {
                     let id = self.store.add(e, items)
+                    guard id != 0 else { return }   // not stored (Store.add)
                     self.queue.add([id])
                     if e.kind == .link, let saved = self.store.entry(id) { SiteIcons.shared.want(saved) }
                     PictureText.shared.want(id, kind: e.kind)

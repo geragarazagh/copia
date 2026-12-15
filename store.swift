@@ -160,11 +160,13 @@ final class Store {
             return id
         }
         run("BEGIN")
-        run("""
+        // A failed insert (busy past the timeout, a text past SQLite's length limit) leaves last_insert_rowid at an
+        // older row: the search text and the types below would overwrite that entry's. 0 is no entry.
+        guard run("""
             INSERT INTO entries(copied, app, kind, title, text, bytes, count, width, height, thumb, digest, concealed, url, picture, ckey, chars)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, [e.copied.timeIntervalSince1970, e.app, e.kind.rawValue, e.title, e.text, e.bytes, e.count, e.width,
-                  e.height, e.thumb, e.digest, e.concealed ? 1 : 0, e.url, e.picture, e.key, ch])
+                  e.height, e.thumb, e.digest, e.concealed ? 1 : 0, e.url, e.picture, e.key, ch]) else { run("ROLLBACK"); return 0 }
         let id = sqlite3_last_insert_rowid(db)
         run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)", [id, folded])
         insertReps(id, items)
