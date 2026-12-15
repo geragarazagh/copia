@@ -249,6 +249,7 @@ final class App: NSObject, NSApplicationDelegate {
     @objc func openSettings() { panel.hide(); browser.show(.settings) }
 
     func applicationWillTerminate(_ n: Notification) {
+        panel.preview.save()   // a text being edited in the preview (⌘Q there quits through the main menu)
         panel.preview.closeWarm()
         browser.saveLayout()
         queue.close()   // a promise dies with the app: what waits on the clipboard is written out as ordinary data
