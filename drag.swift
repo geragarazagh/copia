@@ -43,7 +43,7 @@ enum Drag {
     static func webloc(_ e: Entry, url: URL, store: Store) -> URL? {
         let folder = store.dir.appendingPathComponent("paste").appendingPathComponent(UUID().uuidString)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let name = String(shownTitle(e).prefix(60)).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        let name = shortText(shownTitle(e), 60).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
             .trimmingCharacters(in: .whitespaces)
         let dst = folder.appendingPathComponent((name.isEmpty ? (url.host ?? L("Link")) : name) + ".webloc")
         guard let d = try? PropertyListSerialization.data(fromPropertyList: ["URL": url.absoluteString], format: .xml, options: 0),

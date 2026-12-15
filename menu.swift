@@ -170,7 +170,7 @@ func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false) -> [URL] {
     }
     guard forOpening else { return [] }
     let rtf = reps.first?.first { $0.type == NSPasteboard.PasteboardType.rtf.rawValue }
-    let name = String(e.title.prefix(40)).replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
+    let name = shortText(e.title, 40).replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
     let dst = folder.appendingPathComponent((name.isEmpty ? L("Text") : name) + (rtf != nil ? ".rtf" : ".txt"))
     if let rtf, let d = store.data(rtf) { try? d.write(to: dst) } else {
         let t = e.text.isEmpty && e.hasText ? store.text(e.id) : e.text
