@@ -400,6 +400,9 @@ final class ShortcutButton: NSButton {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             guard let self else { return e }
+            // A key for another window (the panel, opened by its hot key meanwhile), or after this pane left its
+            // window, is not the shortcut: the recording ends and the key goes where it was going.
+            guard let w = self.window, e.window === w else { self.end(); return e }
             if e.keyCode == 53 { self.end(); return nil }
             if let k = self.local ? HotKey.local(e) : HotKey.from(e) { self.key = k; self.end(); self.onChange?(k) }
             return nil
