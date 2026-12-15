@@ -106,7 +106,11 @@ func prepare(_ s: Snapshot, dir: URL, at date: Date = Date()) -> (Entry, [[Rep]]
             ?? reps.first(where: { $0.type == NSPasteboard.PasteboardType.tiff.rawValue })?.data.flatMap(pngData) {
             let name = "images/" + sha(png) + ".png"
             let url = dir.appendingPathComponent(name)
-            if !FileManager.default.fileExists(atPath: url.path) { try? png.write(to: url, options: .atomic) }
+            // A file already there may be one no row names (its entry erased): touched, so the purge, which spares files
+            // younger than ten minutes, cannot take it before this copy's row names it (as icons.swift does).
+            if FileManager.default.fileExists(atPath: url.path) {
+                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+            } else { try? png.write(to: url, options: .atomic) }
             out.append(Rep(type: NSPasteboard.PasteboardType.png.rawValue, file: name))
             if firstImage == nil, let src = CGImageSourceCreateWithData(png as CFData, nil),
                let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
@@ -131,7 +135,9 @@ func prepare(_ s: Snapshot, dir: URL, at date: Date = Date()) -> (Entry, [[Rep]]
         if let d = items[i][j].data, d.count > 256 * 1024 {
             let name = "blobs/" + sha(d)
             let url = dir.appendingPathComponent(name)
-            if !FileManager.default.fileExists(atPath: url.path) { try? d.write(to: url, options: .atomic) }
+            if FileManager.default.fileExists(atPath: url.path) {   // touched, as a picture above
+                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+            } else { try? d.write(to: url, options: .atomic) }
             items[i][j] = Rep(type: items[i][j].type, file: name)
         }
     } }
