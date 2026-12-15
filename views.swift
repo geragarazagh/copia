@@ -721,8 +721,9 @@ final class ListView: NSObject, ItemsView, NSTableViewDataSource, NSTableViewDel
 
     func tableViewSelectionDidChange(_ n: Notification) {
         guard !syncing, let o = owner else { return }
-        let ids = Set(table.selectedRowIndexes.map { o.shown[$0].id })
-        let c = table.clickedRow >= 0 ? o.shown[table.clickedRow].id : (table.selectedRow >= 0 ? o.shown[table.selectedRow].id : nil)
+        let at = { (r: Int) in o.shown.indices.contains(r) ? o.shown[r].id : nil }   // stale rows: as IconsView.id
+        let ids = Set(table.selectedRowIndexes.compactMap(at))
+        let c = at(table.clickedRow) ?? at(table.selectedRow)
         o.selectionChanged(to: ids, cursor: c)
     }
 }
