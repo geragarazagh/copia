@@ -396,7 +396,8 @@ final class App: NSObject, NSApplicationDelegate {
             return "ok"
         case "allow-paste":
             if paster.allowed() { return "on" }
-            explainPasting(again: true)
+            // After the reply: the first time it is a modal alert, and run here it kept the CLI waiting past its 5 s.
+            DispatchQueue.main.async { self.explainPasting(again: true) }
             return "asked"
         case "state":
             return "pasteIntoApps=\(paster.allowed() ? "on" : "off")\nqueue=\(queue.isOpen ? "open" : "closed")\nqueueItems=\(queue.isOpen ? queue.left : 0)"
