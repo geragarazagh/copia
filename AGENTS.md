@@ -12,20 +12,19 @@ Local macOS clipboard manager in plain Swift + AppKit + SQLite WAL (`~/.local/sh
 - `ocr.swift`, `picturetext.swift` — text in copied pictures for the search: Pixlift's Vision recognition (kept in step with Pixlift's `ocr.swift`) run once per picture in a background-priority child process (`Copia --read-pictures`, picture bytes on stdin, text on stdout; it ends with Copia, its pipe never raises SIGPIPE in Copia, and each request, its writing included, has one time limit: `copia-tests readerfaults APP`), stored in `picture_text`; old history only on a quiet Mac on power; a match shows its line on the find highlight.
 - `icons.swift` — a link's tab icon (Safari's pick) fetched when the copy carried none: one page head and one icon file, ephemeral session, no cookies.
 - `copy.swift`, `paste.swift` — one-write multi-paste (`writeObjects`), concealed/host-only preservation, `CGEventPostToPid` + `--paste-to PID` fresh-process TCC helper.
-- `panel.swift`, `place.swift`, `rows.swift`, `preview.swift`, `motion.swift` — Spotlight-style `⌥⌘C` panel, 15 Grids-aligned places with soft-magnet drag, `memmem` parallel search, Quick Look/editable preview.
+- `panel.swift`, `place.swift`, `rows.swift`, `preview.swift`, `motion.swift` — Spotlight-style `⌥⌘C` panel, 15 Grids-aligned places with soft-magnet drag, search in SQLite (`instr()` over folded text in `search_text` and `picture_text`), Quick Look/editable preview.
 - `queue.swift`, `deck.swift`, `drag.swift`, `shelf.swift` — `⌃⌥C` Paste Queue floating deck with zero-Accessibility promised-data sequential `⌘V`.
 - `browser.swift`, `views.swift`, `settings.swift`, `keys.swift` — Finder-style big window (`⌘,`) and Settings pane.
 
 ## Build & Test
 
 - `./build` — builds ad-hoc signed `Copia.app` (`-target arm64-apple-macos13.0`). Works with Xcode Command Line Tools alone (falls back to `iconutil` from `docs/icon.png`). Full Xcode is used for vector `Assets.car` (required when `SIGN_ID` is set).
-- `./test unit` — unit tests (store, capture, one-write copy, link cards, facts line).
-- `./test` — full test suite.
+- `./test` — off-screen tests: unit, capture, copy, links, link icons (renders too with `COPIA_RENDER=1`: they show on the screen). Unit tests alone: `$TMPDIR/copia-tests unit` after it. `./test general` writes to the general pasteboard; `./test vm` needs the author's test machine.
 
 ## Invariants
 
 - **Privacy**: concealed password-manager items (`concealed = 1`) always stay concealed and `currentHostOnly` when copied back; CLI hides them unless `--include-concealed` is passed.
 - **Network**: Sparkle's EdDSA-verified appcast and the link icon fetch of `icons.swift` (the site of a copied link gets a plain request for its page head and icon; public addresses only, never for a password manager's copy), nothing else; no telemetry, no analytics. Text in pictures is read on the Mac (Vision), never sent.
 - **No new permission**: picture text is read only from picture bytes Copia already keeps; the files of a Finder copy are never opened.
-- **UI**: English-only, Liquid Glass on macOS 26+, system accent colour, minimum big-window size `890 × 708 pt` without scrollbars in Settings.
+- **UI**: English-only, Liquid Glass on macOS 26+, system accent colour, minimum big-window size worked out from its content (about 890 × 708 pt, less on a small screen) without scrollbars in Settings.
 - **Customizing locally**: edit source, run `./build`, replace `/Applications/Copia.app` (your database in `~/.local/share/copia` stays intact).

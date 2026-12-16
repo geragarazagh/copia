@@ -19,7 +19,7 @@ defaults read /Applications/Copia.app/Contents/Info CFBundleShortVersionString
 /Applications/Copia.app/Contents/MacOS/Copia --help
 ```
 
-`copia-cli` exists only in versions that have the command line, so it is safe to try first. Run the third line only if the second prints 0.3 or newer; if it prints an older version, tell the user once to update Copia (Check for Updates in its menu, or `brew upgrade --cask geragarazagh/tap/copia`) and stop. If none works, tell the user how to install it (`brew install geragarazagh/tap/copia`) and stop.
+`copia-cli` exists only in versions that have the command line, so it is safe to try first. Run the third line only if the second prints 0.3 or newer; if it prints an older version, tell the user once to update Copia (Check for Updates… in the Copia menu while its big window is open, or `brew upgrade --cask geragarazagh/tap/copia`) and stop. If none works, tell the user how to install it (`brew install geragarazagh/tap/copia`) and stop.
 
 ## Common tasks
 
@@ -48,7 +48,7 @@ defaults read /Applications/Copia.app/Contents/Info CFBundleShortVersionString
    ```sh
    copia-cli status --json
    ```
-6. **Everything else the window does** (`copia-cli --help` lists it): `paste ID...` into the app in front, `delete`, `restore`, `erase ... --yes`, `edit ID TEXT`, `revert ID`, `show`, `window [PANE]`, `queue`, `key ...`, `position`, `order`, `keep`, `login`, `start`, `stop`, `update`. Destructive commands (`erase`, `delete --all`, a shorter `keep`) need `--yes`: ask the user first.
+6. **Everything else the window does** (`copia-cli --help` lists it): `paste ID...` into the app in front (Copia running and allowed in Accessibility; `allow-paste` asks for it), `delete`, `restore`, `erase ... --yes`, `edit ID TEXT`, `revert ID`, `show`, `window [PANE]`, `queue`, `key ...`, `position`, `order`, `keep`, `login`, `start`, `stop`, `update`. Destructive commands (`erase`, `delete --all`, a shorter `keep`) need `--yes`: ask the user first.
 
 ## Security rules
 
