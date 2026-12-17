@@ -367,8 +367,9 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
             content.addSubview(c)
             card = c
         } else if [.text, .link, .color].contains(e.kind) || (e.kind == .other && e.hasText) {
-            let sv = NSTextView.scrollableTextView()
-            let tv = sv.documentView as! NSTextView
+            let sv = EntryTextView.scrollableTextView()
+            let tv = sv.documentView as! EntryTextView
+            tv.concealed = e.concealed
             sv.drawsBackground = false
             sv.scrollerStyle = .overlay
             tv.drawsBackground = false
@@ -619,6 +620,29 @@ final class PreviewWindow: NSPanel {
 
     // Esc while editing: the edit is kept and the preview closes into its row; the panel takes the keys again.
     override func cancelOperation(_ sender: Any?) { owner?.panel?.closePreview() }
+}
+
+/// The text of an entry. What is copied or cut out of a password manager's copy is marked as that copy is and stays on
+/// this Mac: AppKit's own copy wrote it as plain text, and Universal Clipboard carried it to the person's other devices.
+final class EntryTextView: NSTextView {
+    var concealed = false
+
+    override func copy(_ sender: Any?) { if concealed { copyConcealed() } else { super.copy(sender) } }
+    override func cut(_ sender: Any?) {
+        guard concealed else { super.cut(sender); return }
+        guard isEditable, copyConcealed() else { return }
+        insertText("", replacementRange: selectedRange())
+    }
+
+    @discardableResult func copyConcealed(to pb: NSPasteboard = .general) -> Bool {
+        let t = selectedRanges.map { (string as NSString).substring(with: $0.rangeValue) }.filter { !$0.isEmpty }.joined(separator: "\n")
+        guard !t.isEmpty else { return false }
+        pb.prepareForNewContents(with: .currentHostOnly)
+        let it = NSPasteboardItem()
+        it.setString(t, forType: .string)
+        it.setString("", forType: .concealed)
+        return pb.writeObjects([it])
+    }
 }
 
 func isMovie(_ u: URL) -> Bool { UTType(filenameExtension: u.pathExtension)?.conforms(to: .movie) == true }

@@ -170,7 +170,8 @@ func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false) -> [URL] {
     }
     guard forOpening else { return [] }
     let rtf = reps.first?.first { $0.type == NSPasteboard.PasteboardType.rtf.rawValue }
-    let name = shortText(e.title, 40).replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
+    // A password manager's copy names no file after itself: a name is seen in Finder and stays in its recents.
+    let name = e.concealed ? "" : shortText(e.title, 40).replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
     let dst = folder.appendingPathComponent((name.isEmpty ? L("Text") : name) + (rtf != nil ? ".rtf" : ".txt"))
     if let rtf, let d = store.data(rtf) { try? d.write(to: dst) } else {
         let t = e.text.isEmpty && e.hasText ? store.text(e.id) : e.text
@@ -191,7 +192,7 @@ func entryShareItems(_ picked: [Entry], store: Store) -> [Any] {
             if !e.text.isEmpty || !e.hasText { return [e.text] }
             let id = e.id
             let provider = NSItemProvider()
-            if !e.title.isEmpty { provider.suggestedName = e.title }
+            if !e.title.isEmpty, !e.concealed { provider.suggestedName = e.title }
             provider.registerDataRepresentation(forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .all) { done in
                 DispatchQueue.global(qos: .userInitiated).async {
                     let text = Store.readTexts([id], in: dir)[id] ?? ""

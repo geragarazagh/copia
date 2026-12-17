@@ -1276,6 +1276,26 @@ func captureTests(_ pb: NSPasteboard, general: Bool) {
 // MARK: copy
 
 func copyTests(_ pb: NSPasteboard) {
+    // Out of a password manager's copy, the preview's ⌘C and ⌘X write text marked as that copy was.
+    do {
+        let tv = EntryTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        tv.string = "user hunter2 end"; tv.concealed = true
+        tv.setSelectedRange(NSRange(location: 5, length: 7))
+        check(tv.copyConcealed(to: pb), "a concealed selection is copied")
+        check(pb.string(forType: .string) == "hunter2" && pb.types?.contains(.concealed) == true, "copied text is marked concealed: \(pb.types ?? [])")
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        check(!tv.copyConcealed(to: pb) && pb.string(forType: .string) == "hunter2", "nothing selected leaves the pasteboard alone")
+    }
+    // A folder is counted while that is quick, and not at all when it is not.
+    do {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("copia-size-\(getpid())")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? Data(count: 1234).write(to: dir.appendingPathComponent("a"))
+        check(fileSize(dir) == 1234, "a small folder's size is its contents'")
+        try? FileManager.default.removeItem(at: dir)
+        let t = Date(); let big = fileSize(URL(fileURLWithPath: "/System/Library")); let took = Date().timeIntervalSince(t)
+        check(big == nil && took < 1, "a huge folder is given up in a moment (\(took) s)")
+    }
     let dir = tmpDir("copy")
     let now = Date()
     let imgs = [testImage("1", (0.9, 0.2, 0.2)), testImage("2", (0.2, 0.7, 0.2)), testImage("3", (0.2, 0.3, 0.9))]

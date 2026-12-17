@@ -1273,11 +1273,12 @@ final class HeadCell: NSTableCellView {
 /// (U+202A-U+202E) into nested NSWritingDirection attributes; on macOS 26, a run nested about 12 deep makes
 /// CoreFoundation's bidi pass trap («Size of noLongerSeeControlChars has exceeded allowed control character limit») and
 /// the app dies (stress runs 2026-11-26/27, four crashes; Merum met the same trap, its window.swift). Inserted as a
-/// string, every character stays, the controls too; only those attributes are not made. A styled copy (RTF, HTML) into
-/// a rich text view keeps AppKit's paste, which reads the styles and makes no such attributes from plain controls.
+/// string, every character stays, the controls too; only those attributes are not made. A styled copy (RTF) into a rich
+/// text view keeps AppKit's paste, which reads the styles and makes no such attributes from plain controls. One with
+/// HTML alone (Chrome's) goes in as its text: AppKit's HTML import loads the page's pictures from the network on macOS 13.
 func pasteText(into tv: NSTextView, limit: Int? = nil) {
     let pb = NSPasteboard.general
-    if tv.isRichText, limit == nil, pb.availableType(from: [.rtfd, .rtf, .html]) != nil { tv.paste(nil); return }
+    if tv.isRichText, limit == nil, pb.availableType(from: [.rtfd, .rtf]) != nil { tv.paste(nil); return }
     guard tv.isEditable, var s = pb.string(forType: .string) else { tv.paste(nil); return }
     if let n = limit, s.utf8.count > n { s = String(s.prefix(n)) }
     tv.insertText(s, replacementRange: tv.selectedRange())

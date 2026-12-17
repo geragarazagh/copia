@@ -861,8 +861,9 @@ final class GalleryView: NSObject, ItemsView, NSCollectionViewDataSource, NSColl
             }
             v = holder
         case .text, .link, .other:
-            let sv = NSTextView.scrollableTextView()
-            let tv = sv.documentView as! NSTextView
+            let sv = EntryTextView.scrollableTextView()
+            let tv = sv.documentView as! EntryTextView
+            tv.concealed = e.concealed
             tv.isEditable = false
             tv.drawsBackground = false
             sv.drawsBackground = false

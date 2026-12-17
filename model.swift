@@ -156,7 +156,8 @@ func prepare(_ s: Snapshot, dir: URL, at date: Date = Date()) -> (Entry, [[Rep]]
         e.count = files.count
         e.text = files.map(\.lastPathComponent).joined(separator: "\n")
         e.title = files.count == 1 ? files[0].lastPathComponent : counted(files.count, "object|objects")
-        e.bytes = files.reduce(0) { $0 + fileSize($1) }
+        let sizes = files.map(fileSize)
+        e.bytes = sizes.contains(nil) ? 0 : sizes.reduce(0) { $0 + ($1 ?? 0) }   // 0: no size shown
         e.thumb = files[0].path
     } else if images > 0 {
         e.kind = .image
@@ -269,13 +270,19 @@ func pngData(_ d: Data) -> Data? {
     return CGImageDestinationFinalize(dst) ? out as Data : nil
 }
 
-func fileSize(_ u: URL) -> Int {
+/// Nil for a folder too big to count in a moment: a home folder copied in Finder kept its entry out of the history for
+/// as long as the walk over all of it took.
+func fileSize(_ u: URL) -> Int? {
     guard let r = try? u.resourceValues(forKeys: [.isDirectoryKey, .totalFileAllocatedSizeKey, .fileSizeKey]) else { return 0 }
     if r.isDirectory == true {
         // A folder's size is its contents', as Finder's Get Info counts it.
         var n = 0
         let en = FileManager.default.enumerator(at: u, includingPropertiesForKeys: [.fileSizeKey], options: [], errorHandler: nil)
-        while let f = en?.nextObject() as? URL { n += (try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 }
+        let end = DispatchTime.now() + 0.3
+        while let f = en?.nextObject() as? URL {
+            n += (try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            if DispatchTime.now() > end { return nil }
+        }
         return n
     }
     return r.fileSize ?? 0
