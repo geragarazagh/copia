@@ -169,7 +169,7 @@ func readingsOnOtherLayouts(_ typed: String) -> [String] {
                     var dead: UInt32 = 0, len = 0
                     var chars = [UniChar](repeating: 0, count: 4)
                     guard UCKeyTranslate(table, code, UInt16(kUCKeyActionDown), shift ? UInt32(shiftKey >> 8) & 0xFF : 0, kind,
-                                         OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, 4, &len, &chars) == noErr, len > 0 else { continue }
+                                         OptionBits(1 << kUCKeyTranslateNoDeadKeysBit), &dead, 4, &len, &chars) == noErr, len > 0 else { continue }
                     let s = String(utf16CodeUnits: chars, count: len)
                     guard s.count == 1, let c = s.first, let u = c.unicodeScalars.first, u.value > 32, u.value != 127 else { continue }
                     typed.append((KeyLayout.Key(code: code, shift: shift), c))
