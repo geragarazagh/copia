@@ -119,6 +119,20 @@ final class Store {
             run("PRAGMA user_version = 5")
             run("COMMIT")
         }
+        // Version 6 (2026-12-22): copies 1Password marked its own way are concealed, and a table or a note kept with its
+        // picture is called by its words: those kept before have it too.
+        if query("PRAGMA user_version", [], { int($0, 0) }).first ?? 0 < 6 {
+            change {
+                for m in concealedMarkers { run("UPDATE entries SET concealed = 1 WHERE id IN (SELECT entry FROM reps WHERE type = ?)", [m]) }
+                for e in entries(where: "kind = 'image' AND chars > 0", [], includeText: true) {
+                    let title = shownTitle(e)
+                    guard title != e.title else { continue }
+                    run("UPDATE entries SET title = ? WHERE id = ?", [title, e.id])
+                    run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)", [e.id, Data(fold(e.searchable(title)))])
+                }
+                run("PRAGMA user_version = 6")
+            }
+        }
         topID = query("SELECT MAX(id) FROM entries", [], { int($0, 0) }).first ?? 0
     }
 
@@ -522,6 +536,13 @@ final class Store {
         Copia.cleanPasteFolder(self, of: ids)
         run("PRAGMA wal_checkpoint(TRUNCATE)")
         return true
+    }
+
+    /// What a shorter keep period lets go, after the question that says «immediately»: as thoroughly as Delete Immediately.
+    func eraseOlder(than k: Keep, now: Date = Date()) {
+        guard let s = k.seconds else { return }
+        let ids = query("SELECT id FROM entries WHERE deleted IS NULL AND copied < ?", [now.timeIntervalSince1970 - s], { int($0, 0) })
+        if !ids.isEmpty, delete(ids, at: now) { erase(ids) }
     }
 
     /// A link's icon fetched after the copy (icons.swift): taken only while the entry is still a link with none, so a

@@ -524,14 +524,18 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     @objc func pasteIntoApp(_ sender: Any?) {
         guard pane != .deleted, !order.isEmpty else { return }
         let own = Copia.write(picked.map { ($0, store.reps($0.id)) }, store: store, to: pasteboard).count; monitor?.ownCount = own
+        lastPasted = (order, false)
         used()
         pasteInto()
     }
+    /// The picks of the last Paste made here (App.lastPaste).
+    private(set) var lastPasted: ([Int64], Bool)?
 
     @objc func pastePlainIntoApp(_ sender: Any?) {
         let t = Copia.plainText(picked, store: store)
         guard pane != .deleted, !t.isEmpty else { return }
         let own = Copia.writePlain(t, concealed: picked.contains(where: \.concealed), to: pasteboard); monitor?.ownCount = own
+        lastPasted = (order, true)
         used()
         pasteInto()
     }
@@ -553,7 +557,11 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     @objc func showInBrowserFromMenu(_ sender: Any?) { showInBrowser(picked, store: store) }
     /// ⌘R, as in the panel (menu.swift, showOrigin).
     func showOrigin() {
-        if !picked.isEmpty && picked.allSatisfy({ $0.page != nil }) { showInBrowserFromMenu(nil) } else { showInFinderFromMenu(nil) }
+        let picked = self.picked
+        guard !picked.isEmpty else { return }
+        if picked.allSatisfy({ $0.page != nil }) { showInBrowserFromMenu(nil) }
+        else if picked.allSatisfy({ $0.kind == .link }) { openInBrowser(picked) }
+        else if !showInFinder(picked, store: store), picked.contains(where: { $0.kind == .files }) { flashStatus(L("The file is not there any more")) }
     }
     @objc func openInBrowserFromMenu(_ sender: Any?) { openInBrowser(picked) }
 
@@ -708,7 +716,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         a.beginSheetModal(for: w) { r in
             guard r == .alertFirstButtonReturn else { return }
             let ids = self.store.entries().map(\.id)
-            self.store.delete(ids)
+            guard self.store.delete(ids) else { return }
             w.undoManager?.registerUndo(withTarget: self) { $0.restore(ids) }
             w.undoManager?.setActionName(L("Clear"))
             self.reload()

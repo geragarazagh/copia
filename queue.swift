@@ -50,7 +50,7 @@ final class PasteQueue: NSObject {
     private var providers: [QueueItemData] = []
     /// The next item's bytes, made ready once: a reader of every change makes the queue promise the same item again and
     /// again, and each time used to make its picture files anew.
-    private var ready: (index: Int, items: [(data: [NSPasteboard.PasteboardType: Data], tiff: Bool, concealed: Bool)])?
+    private var ready: (index: Int, digest: String, items: [(data: [NSPasteboard.PasteboardType: Data], tiff: Bool, concealed: Bool)])?
     private var owed = false   // the next item waits for a copy on the clipboard to be read first
     private var placedAt = 0.0          // ProcessInfo uptime, the clock of CGEventSource's «seconds since»
     private var placedCount = -1
@@ -126,6 +126,17 @@ final class PasteQueue: NSObject {
         place()
     }
 
+    /// The next item may have been deleted by another program (copia-cli, the hourly purge).
+    func checkNext() {
+        guard isOpen, let n = nextID, store.entry(n).map({ $0.deleted != nil }) ?? true else { return }
+        place()
+    }
+
+    /// The files the promised item names, without asking for them.
+    var promisedFiles: [URL] {
+        (ready?.items ?? []).compactMap { $0.data[.fileURL].flatMap { String(data: $0, encoding: .utf8) }.flatMap(URL.init(string:)) }
+    }
+
     /// The clipboard is read: the item that waited for that takes its place.
     func clipboardRead() {
         guard owed else { return }
@@ -168,8 +179,18 @@ final class PasteQueue: NSObject {
             last = nil
             onChange(.pasted(i))
         }
-        guard let (i, e) = next else { if !ids.isEmpty { onEmptied() }; return }
-        if ready?.index != i {
+        guard let (i, e) = next else {
+            // The last one was deleted while it was promised: nobody pastes it now.
+            if !ids.isEmpty, pb.changeCount == placedCount {
+                pb.clearContents()
+                placedCount = pb.changeCount
+                monitor?.ownCount = placedCount
+                providers = []; ready = nil
+            }
+            if !ids.isEmpty { onEmptied() }
+            return
+        }
+        if ready?.index != i || ready?.digest != e.digest {   // the digest: edited while it waits
             var tiffs: [TIFFProvider] = []
             let items: [NSPasteboardItem]
             if plainAt.contains(i) {
@@ -180,7 +201,7 @@ final class PasteQueue: NSObject {
             } else {
                 items = Copia.items([(e, store.reps(ids[i]))], store: store, providers: &tiffs)
             }
-            ready = (i, items.map { it in
+            ready = (i, e.digest, items.map { it in
                 var data: [NSPasteboard.PasteboardType: Data] = [:], tiff = false
                 let hasPNG = it.types.contains(.png)
                 for t in it.types where t != .own && t != .source && t != .concealed {

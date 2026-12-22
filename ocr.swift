@@ -52,13 +52,12 @@ func upscaled(_ image: CGImage, _ scale: CGFloat) -> CGImage {
 final class VisionQueue: @unchecked Sendable {   // everything below is read and written under `lock`
     static let shared = VisionQueue()
     private let lock = NSLock()
-    private let limit: Double?
+    private let limit: Double
     private var queue = DispatchQueue(label: "vision")
     private var waiting: [(id: Int, run: () -> Void, fail: (Error) -> Void)] = []
     private var current: Int?
     private var last = 0
-    /// Nil: visionLimit, and never more than the two minutes.
-    init(limit: Double? = nil) { self.limit = limit }
+    init(limit: Double = 120) { self.limit = limit }
 
     func run<T>(_ work: @escaping () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { c in
@@ -79,7 +78,7 @@ final class VisionQueue: @unchecked Sendable {   // everything below is read and
         queue.async(execute: job.run)
         // Only the id and the failure wait here: the whole job held its picture for the two minutes, 180 MB a screen.
         let id = job.id, fail = job.fail
-        DispatchQueue.global().asyncAfter(deadline: .now() + (limit ?? min(120, Double(visionLimit)))) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + limit) {
             guard self.ended(id, stuck: true) else { return }
             fail(NSError(domain: "Vision", code: 1, userInfo: [NSLocalizedDescriptionKey: "Vision did not answer"]))
         }
@@ -105,8 +104,9 @@ func onVisionQueue<T>(_ work: @escaping () throws -> T) async throws -> T { try 
 /// wide as the Mac has cores, and then all of them hang for good: measured on 4 cores on macOS 13 and
 /// 15, never seen on 12. So never more than two at a time, on any Mac.
 actor Gate {
-    // A stalled request keeps its slot, so when nothing has moved for 15 s the first one waiting enters however full it
-    // looks: one, and the next only after another 15 s with nothing moving. (Each waiting request had 15 s of its own:
+    // A slow request keeps its slot until it is given up (throughGate), so when nothing has moved for 15 s the first one
+    // waiting enters however full it looks: one, and the next only after another 15 s with nothing moving, or when that
+    // one leaves. (Each waiting request had 15 s of its own:
     // the dozen tiles of a large picture, queued together, all went in together, the very crowd the gate is against.)
     private let patience: Double
     private var free = 2
@@ -123,11 +123,11 @@ actor Gate {
             Task { await self.watch(id) }
         }
     }
-    // One let in past a full gate takes a slot too, so `free` goes below 0 and its leave() gives back only
-    // what it took; before, each one added a slot for good and the gate widened past two with every slow model.
+    // One let in past a full gate takes a slot too, so `free` goes below 0; whoever leaves hands its slot on, and with
+    // nobody waiting gives it back, so the gate is two wide again once the line is empty.
     func leave() {
         moved = .now()
-        if waiting.isEmpty || free < 0 { free += 1 } else { waiting.removeFirst().go.resume() }
+        if waiting.isEmpty { free += 1 } else { waiting.removeFirst().go.resume() }
     }
     private func watch(_ id: Int) async {
         while waiting.contains(where: { $0.id == id }) {
@@ -152,7 +152,8 @@ nonisolated(unsafe) var visionLimit: UInt64 = 300
 
 /// One Vision request through the gate, given up after visionLimit seconds; the time runs from its turn, not from its
 /// place in the line, or the last tiles of a large picture ran out of time before they began and their text was missing
-/// without a word. One given up still holds its slot until it ends.
+/// without a word. One given up gives its slot back then: Vision stalls for good now and then, and two such requests left
+/// every later one waiting its 15 s until the app was started again.
 func throughGate<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
     await gate.enter()
     let limit = visionLimit
@@ -161,17 +162,15 @@ func throughGate<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) 
         Task.detached {
             let r: Result<T, Error>
             do { r = .success(try await work()) } catch { r = .failure(error) }
-            await gate.leave()
-            if once.first() { c.resume(with: r) }
+            if once.first() { await gate.leave(); c.resume(with: r) }
         }
         Task.detached {
             try? await Task.sleep(nanoseconds: limit * 1_000_000_000)
-            if once.first() { c.resume(throwing: VisionStalled()) }
+            if once.first() { await gate.leave(); c.resume(throwing: VisionStalled()) }
         }
     }
 }
 
-/// `language` nil: Vision detects it, line by line. Otherwise that language's model reads everything.
 
 final class Once: @unchecked Sendable {
     private let lock = NSLock()
@@ -179,6 +178,7 @@ final class Once: @unchecked Sendable {
     func first() -> Bool { lock.lock(); defer { lock.unlock() }; defer { done = true }; return !done }
 }
 
+/// `language` nil: Vision detects it, line by line. Otherwise that language's model reads everything.
 func read(_ image: CGImage, language: String? = nil) async throws -> [Line] {
     if #available(macOS 15, *) { return try await throughGate { try await readNow(image, language: language) } }
     return try await onVisionQueue {   // a limit of its own (VisionQueue)

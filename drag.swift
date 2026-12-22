@@ -41,7 +41,7 @@ enum Drag {
 
     /// A link as Finder saves one: a .webloc named after the page, in the paste folder (24 h).
     static func webloc(_ e: Entry, url: URL, store: Store) -> URL? {
-        let folder = Copia.pasteFolder(store, [e.id])
+        let folder = Copia.pasteFolder(store, e.id)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let name = e.concealed ? "" : fileName(shownTitle(e), 60)
         // A concealed one says no host either: a password that reads as a host («fluffy.cat») is a link here.
@@ -75,12 +75,11 @@ extension PanelController: NSDraggingSource {
 
     /// Starts a drag of the picks once the mouse moved 3 pt with the button down on a row (the row is picked first if
     /// it was not, as in Finder).
-    func dragOut(row: Int, event: NSEvent, at p: NSPoint) {
-        guard row >= 0, row < rows.count, case .entry(let i) = rows[row] else { return }
-        let id = shown[i].id
+    func dragOut(id: Int64, event: NSEvent, at p: NSPoint) {
+        guard shown.contains(where: { $0.id == id }) else { return }
         if !sel.contains(id) { sel.click(id); selectionChanged() }
         draggedIDs = sel.order
-        Drag.begin(sel.order.compactMap(entry), store: store, from: view.table, event: event, at: p, source: self)
+        Drag.begin(entries(sel.order), store: store, from: view.table, event: event, at: p, source: self)
     }
 
     func draggingSession(_ s: NSDraggingSession, endedAt p: NSPoint, operation o: NSDragOperation) {

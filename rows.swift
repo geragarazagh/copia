@@ -69,6 +69,7 @@ final class EntryCell: NSTableCellView {
         showFound()
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
+        setAccessibilityChildren([])   // its labels hold what must not be read out
         setAccessibilityLabel(spokenTitle(e) + ", " + kindLabel(e) + ", " + (e.concealed ? timeText(e.copied) : meta.stringValue))
     }
 
@@ -286,7 +287,11 @@ final class Thumbs {
     /// The picture of an entry at `side` points (the panel's rows: 40; the big window's icons: up to 128).
     func thumb(_ e: Entry, store: Store, side: CGFloat = 40) -> NSImage {
         let key = "\(e.id)-\(Int(side))-\(e.digest.prefix(16))"   // the digest: edited or copied again, it is another picture
-        if let i = cache[key] { touch(key); return i }
+        if let i = cache[key] {
+            touch(key)
+            if e.kind == .link, e.thumb == nil { SiteIcons.shared.want(e) }   // asked again in an hour, when none came (icons.swift)
+            return i
+        }
         let i = make(e, store: store, side: side)
         storeThumb(i, for: key)
         if e.kind == .files { finderThumbs(e, store: store, key: key, side: side) }

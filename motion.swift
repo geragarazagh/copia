@@ -23,7 +23,7 @@ final class Ticker {
         stop()
         guard s(0) else { return }
         // Reduce Motion in macOS: straight to where the motion ends.
-        if !Ticker.manual, NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, !s(1000) { return }
+        if !Ticker.manual, reduceMotion, !s(1000) { return }
         step = s
         elapsed = 0
         Ticker.live.append(self)
@@ -55,6 +55,9 @@ final class Ticker {
         for k in live { k.elapsed += dt; k.fire(k.elapsed) }
     }
 }
+
+/// Reduce Motion in macOS, read at each motion.
+var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
 enum Curve {
     /// A CSS-style cubic Bézier from (0,0) to (1,1); x is time, the result is progress.

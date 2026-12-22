@@ -16,7 +16,18 @@ final class Shelf: NSObject {
         queue.onChange = { [weak self] c in self?.deck.changed(c) }
         queue.onEmptied = { [weak self] in
             // The last card flies off; then the deck goes too.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { if self?.queue.left == 0 { self?.close() } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                guard let self, self.queue.left == 0 else { return }
+                if self.queue.monitor?.unread == true { self.closeWhenRead() } else { self.close() }
+            }
+        }
+    }
+
+    /// A copy still being read joins the queue, which was gone by then.
+    private func closeWhenRead() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self, self.queue.isOpen, self.queue.left == 0 else { return }
+            if self.queue.monitor?.unread == true { self.closeWhenRead() } else { self.close() }
         }
     }
 

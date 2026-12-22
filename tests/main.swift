@@ -123,7 +123,7 @@ func nightTests() {
     let was = files("paste").count
     let menu = makeOpenWithMenu([s.entry(nul)!], store: s, target: NSObject(), action: #selector(NSObject.description))
     check(!menu.items.isEmpty && files("paste").count == was, "Open With lists apps without writing the text to a file")
-    check(fileName("..hidden/a:b", 40) == "hidden-a-b" && fileName("...", 40).isEmpty, "a title as a file name")
+    check(fileName("..hidden/a:b\0c", 40) == "hidden-a-bc" && fileName("...", 40).isEmpty, "a title as a file name")
     check(!isColor("#１２３") && isColor("#123"), "full-width digits are no colour")
 
     // Links: a style sheet over several lines, and a page of markup that must not hold the copies behind it.
@@ -132,6 +132,7 @@ func nightTests() {
     let t0 = Date()
     let heavy = Rep(type: html, data: Data(String(repeating: "<a ", count: 300_000).utf8))
     _ = linkInfo([Rep(type: str, data: Data("word".utf8)), heavy], plain: "word")
+    for tag in ["<a ", "<style>", "<!--", "<a href=x>"] { _ = soleLink(String(repeating: tag, count: 64 * 1024 / tag.count)) }
     check(Date().timeIntervalSince(t0) < 1, "a megabyte of open tags takes no time")
 
     // Picked, then searched away: Return takes what is in sight, never a row nobody sees.
@@ -170,7 +171,33 @@ func nightTests() {
     let made = files("paste").count
     for _ in 0..<3 { _ = pb.string(forType: .fileURL); _ = wait(0.35) { false } }
     check(q.pastes == 0 && files("paste").count == made, "read again and again: no new files each time (\(files("paste").count - made))")
+    // The hourly cleaning knows the file it promises without asking for it (an ask counts as a paste).
+    q.cmdDown = { true }
+    check(q.promisedFiles.count == 1 && q.pastes == 0, "the promised file is known without reading the promise")
+    q.cmdDown = { false }
+    // Deleted while it is the last one promised: ⌘V finds nothing of it.
+    s.delete([other])
+    check(q.left == 0 && pb.pasteboardItems?.isEmpty != false, "the last one deleted: its promise leaves the clipboard")
     q.close()
+    s.undelete([other])
+    // Edited while it waits: the new words are pasted.
+    let draft = put(textSnap("first draft"))
+    q.open(); q.add([draft])
+    s.edit(draft, plain: "second draft", rtf: nil)
+    q.add([nul])
+    q.close()
+    check(pb.string(forType: .string) == "second draft", "edited while it waits: the new text (\(pb.string(forType: .string) ?? "-"))")
+    // Two pictures in one write: erasing one leaves the other's file.
+    let twin = put(imageSnap(testImage("W", (0.7, 0.2, 0.7))))
+    Copia.write([other, twin].map { (s.entry($0)!, s.reps($0)) }, store: s, to: pb)
+    s.delete([twin]); s.erase([twin])
+    let there = Copia.filesOnClipboard(pb).map { fm.fileExists(atPath: $0.path) }
+    check(there == [true, false], "erased: only its own file leaves the clipboard's folder (\(there))")
+    // The question says «immediately».
+    let aged = { () -> Int64 in let (e, it) = prepare(imageSnap(testImage("A", (0.9, 0.9, 0.1))), dir: d, at: Date(timeIntervalSinceNow: -10 * 86400))!; return s.add(e, it) }()
+    let had = files("images").count
+    s.eraseOlder(than: .days7)
+    check(s.entry(aged) == nil && s.entry(other) != nil && files("images").count == had - 1, "a shorter Keep History erases as thoroughly, and only what is older")
     pb.releaseGlobally()
 }
 

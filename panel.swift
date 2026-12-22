@@ -123,10 +123,10 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     // MARK: data
 
-    /// Reads the history again (after a capture, a delete, an undo) and redraws in one frame.
     /// The last copy could not be stored: said in the facts line until one is.
     var notKept = false { didSet { if notKept != oldValue { updateFacts(); fitHeight(animated: isVisible) } } }
 
+    /// Reads the history again (after a capture, a delete, an undo) and redraws in one frame.
     func reload() {
         all = store.entries()
         let gone = Set(sel.order).subtracting(all.map(\.id))
@@ -181,7 +181,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         // and animating to or from an empty list (where fitHeight already animates the box itself between fieldH and
         // panelSize.height) leaves NSTableView's frame one viewport too tall after ⌘A → ⌘⌫ → ⌘Z (recording 2026-11-23 10:03),
         // so both fall back to reloadData() + tile().
-        if animateNext, !animatingRows, isVisible || testVisible, !before.isEmpty, !rowKeys.isEmpty, let change = listChange(before, rowKeys) {
+        if animateNext, !reduceMotion, !animatingRows, isVisible || testVisible, !before.isEmpty, !rowKeys.isEmpty, let change = listChange(before, rowKeys) {
             animateNext = false
             animatingRows = true
             NSAnimationContext.runAnimationGroup({ ctx in
@@ -342,7 +342,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             view.setFacts(nil, note: L("The last copy was not kept: it could not be written to the disk"))
         } else if let n = noteShown {
             view.setFacts(nil, note: n)   // «Moved to Recently Deleted · ⌘Z» stays its few seconds (a late count wiped it)
-        } else if !sel.isEmpty {
+        } else if !sel.isEmpty, !picksHidden {
             let picked = entries(sel.order)
             let f = Facts(picked)
             view.setFacts(f, note: nil)
@@ -378,10 +378,11 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private func announce() {
         guard NSWorkspace.shared.isVoiceOverEnabled, isVisible, let w = window else { return }
         let c = sel.cursor.flatMap(entry)
+        let at = "\(sel.cursor ?? 0) \(sel.count) \(sel.cursor.map(sel.contains) ?? false)"   // two rows may be called the same
         let text = sel.isEmpty ? "" : (c.map { spokenTitle($0) + (sel.contains($0.id) ? "" : ", " + L("not selected")) } ?? "")
             + (sel.count > 1 ? ", \(sel.count) " + L("selected") : "")
-        guard text != announced, !text.isEmpty else { announced = text; return }
-        announced = text
+        guard at != announced, !text.isEmpty else { announced = at; return }
+        announced = at
         NSAccessibility.post(element: w, notification: .announcementRequested,
                              userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
@@ -401,12 +402,13 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// after the old text had been pasted. And picks made before a search that shows none of them are let go: Return then
     /// takes the first row found, not a row nobody sees, which it pasted, a password too. Picks gathered over several
     /// searches stay together as long as one of them is in sight.
-    private func settlePicks() {
+    func settlePicks() {
         preview.save()
-        guard typing, !sel.isEmpty, !shown.contains(where: { sel.contains($0.id) }) else { return }
+        guard picksHidden else { return }
         sel.clear()
         selectionChanged()
     }
+    private var picksHidden: Bool { typing && !sel.isEmpty && !shown.contains { sel.contains($0.id) } }
 
     /// The picks and whether as plain text, of the last Return (App: pasting off, the queue open).
     private(set) var lastPasted: ([Int64], Bool)?
@@ -431,7 +433,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         guard !hiding else { return }   // a second Return while the panel leaves pastes nothing twice (security pass 2026-11-15)
         settlePicks()
         if sel.isEmpty, let first = shown.first { sel.click(first.id); selectionChanged() }
-        let picked = sel.order.compactMap(entry)
+        let picked = entries(sel.order)
         guard !picked.isEmpty else { return }
         if plain {
             let t = Copia.plainText(picked, store: store)
@@ -517,7 +519,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         guard isVisible, !sel.isEmpty else { return nil }
         settlePicks()
         let ids = entries(sel.order).map(\.id)
-        guard !ids.isEmpty else { return nil }
+        guard !ids.isEmpty else { return [] }   // only picks a search hides: nothing to add, and an open queue stays open
         used(ids)
         hide()
         return ids
@@ -537,10 +539,10 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         guard !ids.isEmpty else { return }
         let list = shown.map(\.id)
         let first = list.firstIndex { ids.contains($0) } ?? 0
+        guard store.delete(ids) else { note(L("Nothing was deleted: the history could not be written")); return }
         undo.append((ids, sel))
         appUndo.registerUndo(withTarget: self) { _ = $0.undoDelete() }
         appUndo.setActionName(L("Delete"))
-        store.delete(ids)
         animateNext = true
         noteShown = nil
         reload()
@@ -593,6 +595,11 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     // MARK: mouse (from ListTable)
+
+    func entryID(row: Int) -> Int64? {
+        guard rows.indices.contains(row), case .entry(let i) = rows[row] else { return nil }
+        return shown[i].id
+    }
 
     func mouseDown(row: Int, flags: NSEvent.ModifierFlags, clicks: Int) {
         if row >= 0, row < rows.count, case .kind(let p) = rows[row] { pickKind(p); return }
@@ -803,7 +810,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         setDigits(false)
         guard let w = window, w.isVisible, !hiding else { done?(); return }
         hiding = true
-        let d = 0.085 * slow
+        let d = reduceMotion ? 0 : 0.085 * slow
         // Leaves with blur and fade and a slight growth, about 85 ms, as Spotlight does; an open preview fades with it.
         view.animateOut(duration: d)
         let pw = preview.isOpen ? preview.window : nil
@@ -853,6 +860,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     func togglePreview() {
         if preview.isOpen { closePreview(); return }
+        settlePicks()
         guard let c = sel.cursor ?? sel.order.last, let e = entry(c) else { return }
         openPreview(e)
     }
@@ -1301,6 +1309,7 @@ final class ListTable: NSTableView {
         let p = convert(e.locationInWindow, from: nil)
         let r = row(at: p)
         down = (r, p)
+        pressed = owner?.entryID(row: r)
         owner?.mouseDown(row: r, flags: e.modifierFlags, clicks: e.clickCount)
     }
     /// A row dragged 3 pt or more goes out as files (drag.swift).
@@ -1310,8 +1319,10 @@ final class ListTable: NSTableView {
         guard hypot(p.x - d.at.x, p.y - d.at.y) >= 3 else { return }
         down = nil
         owner?.pending = nil
-        owner?.dragOut(row: d.row, event: e, at: p)
+        // The entry pressed, wherever a copy arriving meanwhile has moved its row.
+        if let id = pressed { owner?.dragOut(id: id, event: e, at: p) }
     }
+    private var pressed: Int64?
     override func mouseUp(with e: NSEvent) { down = nil; owner?.mouseUp() }
     override func menu(for e: NSEvent) -> NSMenu? {
         owner?.contextMenu(row: row(at: convert(e.locationInWindow, from: nil)))

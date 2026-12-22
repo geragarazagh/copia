@@ -35,6 +35,8 @@ final class Paster {
     }
     /// No permission: the app explains, once (App.explainPasting).
     var denied: () -> Void = {}
+    /// The app never came forward: the picks are on the clipboard and nothing was pasted.
+    var missed: () -> Void = {}
     /// A paste is over (the paste queue puts its next item back on the clipboard).
     var after: () -> Void = {}
     /// The last paste: which process, for the tests and COPIA_TRACE.
@@ -65,7 +67,7 @@ final class Paster {
         let pid = app.processIdentifier
         let go = { [weak self] in
             // Gone, or never came forward within the second: no keys (security pass 2026-11-15).
-            guard !app.isTerminated, app.isActive else { self?.after(); return }
+            guard !app.isTerminated, app.isActive else { self?.missed(); return }
             self?.lastPid = pid
             if traceEvents { FileHandle.standardError.write(Data("paste ⌘V to \(pid) \(app.bundleIdentifier ?? "")\n".utf8)) }
             self?.post(pid)

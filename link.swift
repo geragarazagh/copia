@@ -53,7 +53,7 @@ func linkInfo(_ reps: [Rep], plain: String) -> LinkInfo? {
         return info
     }
     // A page's link comes first: its own href, not the detector's guess from its text.
-    // One link is a short fragment; the patterns below take the square of a long one's length, and hold every copy after it.
+    // One link is a short fragment, not a page.
     guard let h = str(NSPasteboard.PasteboardType.html.rawValue), h.utf8.count <= 64 * 1024, let (href, text) = soleLink(h), !text.isEmpty else {
         return bareAddress(one).map { LinkInfo(url: $0) }
     }
@@ -119,10 +119,14 @@ func linkMetadata(_ d: Data) -> (title: String?, icon: Data?, image: Data?)? {
 /// The one <a href="http…"> of an HTML fragment and its text, when that text is all the fragment shows.
 func soleLink(_ html: String) -> (String, String)? {
     var h = html
-    for tag in ["head", "style", "script", "title"] {   // what a browser does not show
+    func has(_ s: String) -> Bool { h.range(of: s, options: .caseInsensitive) != nil }
+    // One link ends once. And a pattern is run only when its end is there: thousands of openings with none took ten seconds
+    // at 64 KB (measured 2026-12-22).
+    guard let end = h.range(of: "</a", options: .caseInsensitive), h.range(of: "</a", options: .caseInsensitive, range: end.upperBound..<h.endIndex) == nil else { return nil }
+    for tag in ["head", "style", "script", "title"] where has("</\(tag)") {   // what a browser does not show
         h = h.replacingOccurrences(of: "<\(tag)\\b[^>]*>[\\s\\S]*?</\(tag)\\s*>", with: "", options: [.regularExpression, .caseInsensitive])
     }
-    h = h.replacingOccurrences(of: "<!--[\\s\\S]*?-->", with: "", options: .regularExpression)
+    if has("-->") { h = h.replacingOccurrences(of: "<!--[\\s\\S]*?-->", with: "", options: .regularExpression) }
     let anchor = try! NSRegularExpression(pattern: "<a\\b([^>]*)>(.*?)</a\\s*>", options: [.caseInsensitive, .dotMatchesLineSeparators])
     let found = anchor.matches(in: h, range: NSRange(h.startIndex..., in: h))
     guard found.count == 1, let attrs = Range(found[0].range(at: 1), in: h), let inner = Range(found[0].range(at: 2), in: h) else { return nil }

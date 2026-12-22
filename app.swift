@@ -63,6 +63,7 @@ final class App: NSObject, NSApplicationDelegate {
     private var lastOtherApp: String?
     private let prepQueue = DispatchQueue(label: "com.geragaraza.copia.prepare", qos: .utility)
     private var housekeeping: Timer?
+    private var lastPaste: ([Int64], Bool)?   // what the paste under way holds, and whether as plain text
     private var reloadQueued = false   // a reload after copies is already on its way (monitor.onCopy)
 
     init(store: Store) {
@@ -88,17 +89,19 @@ final class App: NSObject, NSApplicationDelegate {
         panel.copied = { [weak self] ids, plain in self?.queue.add(ids, plain: plain) }
         browser = BrowserController(store: store, monitor: monitor)
         browser.copied = { [weak self] ids, plain in self?.queue.add(ids, plain: plain) }
-        paster.denied = { [weak self] in
-            guard let self else { return }
-            // Return only copied, and a copy joins an open queue; without that the queue stood still behind it.
-            if self.queue.isOpen, let (ids, plain) = self.panel.lastPasted { self.queue.add(ids, plain: plain) }
-            self.explainPasting()
+        // Nothing was pasted: the picks were only copied, and a copy joins an open queue; without that it stood still behind them.
+        paster.missed = { [weak self] in
+            guard let self, let (ids, plain) = self.lastPaste else { return }
+            self.lastPaste = nil
+            self.queue.add(ids, plain: plain)
         }
+        paster.denied = { [weak self] in self?.paster.missed(); self?.explainPasting() }
         paster.after = { [weak self] in self?.queue.resume() }
-        panel.pasteInto = { [weak self] app in self?.paster.paste(into: app) }
+        panel.pasteInto = { [weak self] app in self?.lastPaste = self?.panel.lastPasted; self?.paster.paste(into: app) }
         // The big window's Paste: into the app that was in front before Copia's window.
         browser.pasteInto = { [weak self] in
             guard let self, let id = self.lastOtherApp else { return }
+            self.lastPaste = self.browser.lastPasted
             self.paster.paste(into: NSRunningApplication.runningApplications(withBundleIdentifier: id).first)
         }
         browser.onKeysChange = { [weak self] in guard let self else { return }; self.panel.keys = self.store.keys }
@@ -201,8 +204,9 @@ final class App: NSObject, NSApplicationDelegate {
         housekeeping = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
             guard let self else { return }
             // A window left open showed what the purge had taken, and copying it emptied the clipboard.
-            if store.purge() { reloadSoon() }
-            Copia.cleanPasteFolder(store, all: false, held: Copia.filesOnClipboard())
+            if store.purge() { reloadSoon(); queue.checkNext() }
+            // An open queue's own promise is not read: reading it counts as a paste.
+            Copia.cleanPasteFolder(store, all: false, held: queue.isOpen ? queue.promisedFiles : Copia.filesOnClipboard())
         }
     }
 
@@ -214,7 +218,8 @@ final class App: NSObject, NSApplicationDelegate {
         reloadQueued = true
         DispatchQueue.main.async {
             self.reloadQueued = false
-            self.panel.reload()
+            // Hidden, the panel reads the history when it opens; until then every copy read and laid out all of it for nobody.
+            if self.panel.isVisible { self.panel.reload() }
             if self.browser.isVisible { self.browser.reload() }
         }
     }
@@ -360,6 +365,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// anything. The answer goes into a reply file beside the request, then the request is removed (the CLI waits for
     /// that). Settings and history changes are made by the CLI in the database itself, as the window makes them; the
     /// app is asked to read them again («reload»).
+    private var answering = false
     private func listenForCLI() {
         DistributedNotificationCenter.default().addObserver(forName: copiaCLINote, object: nil, queue: .main) { [weak self] _ in
             self?.answerCLI()
@@ -368,6 +374,11 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     private func answerCLI() {
+        // Asking a fresh copy (pastingAllowed) runs the run loop, and the command posts its note again each second: the same
+        // request must not be run twice.
+        guard !answering else { return }
+        answering = true
+        defer { answering = false }
         let fm = FileManager.default
         let files = (try? fm.contentsOfDirectory(atPath: store.dir.path)) ?? []
         // Replies whose command gave up waiting.
@@ -394,6 +405,7 @@ final class App: NSObject, NSApplicationDelegate {
         case "reload":
             if !trial { unregisterHotKey(); registerHotKey() }
             panel.keys = store.keys
+            queue.checkNext()   // copia-cli may have deleted what waits there
             browser.settingsChanged()
             panel.reload()
             if browser.isVisible { browser.reload() }

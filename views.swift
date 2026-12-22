@@ -738,12 +738,14 @@ final class KeyTable: NSTableView {
         let r = row(at: start)
         guard r >= 0, e.clickCount == 1, e.modifierFlags.intersection([.command, .shift]).isEmpty, let w = window else { return super.mouseDown(with: e) }
         if !selectedRowIndexes.contains(r) { selectRowIndexes([r], byExtendingSelection: false) }
+        let id = owner.flatMap { $0.shown.indices.contains(r) ? $0.shown[r].id : nil }
         while let ev = w.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: .distantFuture, inMode: .eventTracking, dequeue: true) {
             let q = convert(ev.locationInWindow, from: nil)
             if ev.type == .leftMouseDragged, hypot(q.x - start.x, q.y - start.y) >= 3 { owner?.dragOut(from: self, event: ev, at: q); return }
             if ev.type == .leftMouseUp { break }
         }
-        selectRowIndexes([r], byExtendingSelection: false)
+        // The entry pressed, not the row: a copy arriving while the button was down moves the rows.
+        if let now = owner?.shown.firstIndex(where: { $0.id == id }) { selectRowIndexes([now], byExtendingSelection: false) }
     }
     override func keyDown(with e: NSEvent) { if !Items.key(e, owner: owner) { super.keyDown(with: e) } }
     override func menu(for e: NSEvent) -> NSMenu? {

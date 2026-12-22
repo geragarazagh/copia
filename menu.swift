@@ -80,7 +80,7 @@ extension PanelController: NSMenuDelegate {
         guard row >= 0, row < rows.count, case .entry(let i) = rows[row] else { return emptyMenu() }
         let id = shown[i].id
         if !sel.contains(id) { sel.click(id); selectionChanged() }
-        let picked = sel.order.compactMap(entry)
+        let picked = entries(sel.order)
         menuRow = row
         return makeItemMenu(picked, target: self, verbs: Self.verbs, keys: keys, openWith: openWithMenu(picked), store: store)
     }
@@ -102,16 +102,17 @@ extension PanelController: NSMenuDelegate {
     @objc func menuPaste() { pasteSelection(plain: false) }
     @objc func menuPastePlain() { pasteSelection(plain: true) }
     @objc func menuCopy() { copySelection() }
-    @objc func menuOpenInBrowser() { openInBrowser(sel.order.compactMap(entry)); hide() }
+    @objc func menuOpenInBrowser() { openInBrowser(entries(sel.order)); hide() }
     @objc func menuShowInFinder() {
         let picked = entries(sel.order)
         // ⌘R on a text, or on a file that is gone: the panel went and nothing came.
         if showInFinder(picked, store: store) { hide() } else if picked.contains(where: { $0.kind == .files }) { note(L("The file is not there any more")) }
     }
-    @objc func menuShowInBrowser() { showInBrowser(sel.order.compactMap(entry), store: store); hide() }
+    @objc func menuShowInBrowser() { showInBrowser(entries(sel.order), store: store); hide() }
     /// ⌘R: where the picks are or came from, files in Finder, texts and pictures from a page in the browser.
     func showOrigin() {
-        let picked = sel.order.compactMap(entry)
+        settlePicks()
+        let picked = entries(sel.order)
         if !picked.isEmpty && picked.allSatisfy({ $0.page != nil }) { menuShowInBrowser() }
         else if !picked.isEmpty && picked.allSatisfy({ $0.kind == .link }) { menuOpenInBrowser() }
         else { menuShowInFinder() }
@@ -120,7 +121,7 @@ extension PanelController: NSMenuDelegate {
     /// Every picked text as plain text, joined by a new line (files give their names, pictures their text); it joins the paste
     /// queue as plain text, as any copy joins it.
     @objc func menuCopyPlain() {
-        preview.save()
+        settlePicks()
         let picked = sel.order
         let es = picked.compactMap(entry)
         let t = Copia.plainText(es, store: store)
@@ -133,7 +134,7 @@ extension PanelController: NSMenuDelegate {
 
     /// The system's share sheet from the row: texts as text, images and files as files.
     @objc func menuShare() {
-        let picked = sel.order.compactMap(entry)
+        let picked = entries(sel.order)
         let items = entryShareItems(picked, store: store)
         guard !items.isEmpty, let r = menuRow, r < rows.count else { return }
         let picker = NSSharingServicePicker(items: items)
@@ -191,7 +192,7 @@ func openEntry(_ e: Entry, with app: URL, store: Store) {
 
 /// A title as a file's name: no path, no colon (Finder shows it as a slash), and no dot in front, which hides the file.
 func fileName(_ title: String, _ n: Int) -> String {
-    String(shortText(title, n).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+    String(String(shortText(title, n).unicodeScalars.filter { $0.properties.generalCategory != .control }.map(Character.init)).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         .drop { $0 == "." || $0.isWhitespace }).trimmingCharacters(in: .whitespaces)
 }
 
@@ -202,7 +203,7 @@ func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false) -> [URL] {
     let reps = store.reps(e.id)
     let own = reps.compactMap { $0.first { $0.type == furl } }.compactMap { store.data($0).flatMap { String(data: $0, encoding: .utf8) }.flatMap(URL.init(string:)) }
     if !own.isEmpty { return own }
-    let folder = Copia.pasteFolder(store, [e.id])
+    let folder = Copia.pasteFolder(store, e.id)
     let pics = reps.compactMap { $0.first { $0.type == png && $0.file != nil } }
     guard !pics.isEmpty || forOpening else { return [] }
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

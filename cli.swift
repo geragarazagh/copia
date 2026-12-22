@@ -73,6 +73,7 @@ private func stripDataFlag(_ rest: [String]) -> (dir: URL, args: [String]) {
     var out: [String] = [], custom: String? = nil
     var i = 0
     while i < rest.count {
+        if rest[i] == "--" { out += rest[i...]; break }   // what follows is text (search)
         if rest[i] == "--data", i + 1 < rest.count { custom = rest[i + 1]; i += 2 }
         else { out.append(rest[i]); i += 1 }
     }
@@ -230,7 +231,7 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
 
     History
       list [N] [--kind K] [--include-concealed] [--json]   newest first (kinds: text, link, color, image, files, other)
-      search QUERY [--limit N] [--include-concealed] [--json]
+      search [--] QUERY [--limit N] [--include-concealed] [--json]
       get ID [--include-concealed] [--json]
       copy ID... [--plain] [--include-concealed]           one write, in the order given
       paste ID... [--plain] [--include-concealed]          as Return: copied, then pasted into the app in front
@@ -466,6 +467,7 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
             let n = s.olderThan(k)
             if n > 0 && !yes { cliFail("\(n) older \(n == 1 ? "item" : "items") would be deleted immediately: add --yes.") }
             s.keep = k
+            s.eraseOlder(than: k)
             s.purge()
             appReload(dataDir)
         }
@@ -694,7 +696,8 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         }
         s.touch(ids)
         // As a copy made in a window: the lists show it on top, and an open queue takes it.
-        if cliRunning() { _ = askApp(["copied"] + ids.map(String.init) + (plain ? ["--plain"] : []), dir: dataDir) }
+        // Only of the usual folder: the app that runs on another would not answer (--data).
+        if cliRunning(), dataDir.path == FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/copia").path { _ = askApp(["copied"] + ids.map(String.init) + (plain ? ["--plain"] : []), dir: dataDir) }
         print("Copied \(ids.count) \(ids.count == 1 ? "entry" : "entries").")
         exit(0)
 

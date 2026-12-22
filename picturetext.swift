@@ -317,12 +317,13 @@ final class PictureText {
         let stamp = pictureCheckStamp(), check = store.setting("pictures.checked") != stamp
         let reader = reader, timeout = Self.timeout, checkTimeout = Self.checkTimeout
         work.async {
-            var texts: [String] = [], failed = false
+            var texts: [String] = [], failed = false, gone = 0
             for r in sources.prefix(Self.maxPerEntry) {
-                guard let bytes = r.data ?? r.file.flatMap({ try? Data(contentsOf: dir.appendingPathComponent($0)) }) else { failed = true; break }
+                guard let bytes = r.data ?? r.file.flatMap({ try? Data(contentsOf: dir.appendingPathComponent($0)) }) else { gone += 1; continue }
                 guard let t = reader?.read(bytes, timeout: timeout, check: check, checkTimeout: checkTimeout) else { failed = true; break }
                 if !t.isEmpty { texts.append(t) }
             }
+            if gone > 0 && texts.isEmpty { failed = true }   // its picture is missing: not «read, no text» for good
             let checked = reader?.checked == true
             reader?.checked = false
             let (read, broke) = (texts, failed)

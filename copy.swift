@@ -26,12 +26,13 @@ enum Copia {
             out.append(it)
         } else {
             let images = sel.reduce(0) { $0 + $1.1.filter(isImage).count }
-            let folder = pasteFolder(store, sel.map(\.0.id))
             var k = 0
-            for (_, items) in sel {
+            for (e, items) in sel {
+                let folder = pasteFolder(store, e.id)   // each entry its own: one erased takes only its files
                 for reps in items {
-                    // A table from a spreadsheet, a note from OneNote: words with a picture of them beside. It goes back as
-                    // it came, with every type; as a picture file alone its words were gone.
+                    // A table from a spreadsheet, a note from OneNote: styled words with a picture of them beside. It goes back
+                    // as it came, with every type; as a picture file alone its words were gone. A bare name or caption beside a
+                    // picture does not count: such pictures go as files, which chat apps need for several.
                     if isImage(reps), !hasOwnWords(reps, store: store), let r = reps.first(where: { $0.type == NSPasteboard.PasteboardType.png.rawValue }), let f = r.file {
                         k += 1
                         let src = store.dir.appendingPathComponent(f)
@@ -114,7 +115,8 @@ enum Copia {
     }
 
     static func hasOwnWords(_ reps: [Rep], store: Store) -> Bool {
-        reps.first { $0.type == NSPasteboard.PasteboardType.string.rawValue }.flatMap(store.data)
+        guard reps.contains(where: { [NSPasteboard.PasteboardType.html.rawValue, NSPasteboard.PasteboardType.rtf.rawValue].contains($0.type) }) else { return false }
+        return reps.first { $0.type == NSPasteboard.PasteboardType.string.rawValue }.flatMap(store.data)
             .flatMap { String(data: $0, encoding: .utf8) }.map { !pictureWords(own: $0, read: nil).isEmpty } ?? false
     }
 
@@ -142,10 +144,10 @@ enum Copia {
         return (pb.changeCount, got, expected)
     }
 
-    /// A new folder in paste/ for files made of these entries. Its name begins with their ids, so an erased entry's files
-    /// are found (cleanPasteFolder(of:)); of a big selection the first ten, which is what a file name holds.
-    static func pasteFolder(_ store: Store, _ ids: [Int64]) -> URL {
-        store.dir.appendingPathComponent("paste").appendingPathComponent((ids.prefix(10).map(String.init) + [UUID().uuidString]).joined(separator: "_"))
+    /// A new folder in paste/ for files made of an entry. Its name begins with the id, so an erased entry's files are found
+    /// (cleanPasteFolder(of:)).
+    static func pasteFolder(_ store: Store, _ id: Int64) -> URL {
+        store.dir.appendingPathComponent("paste").appendingPathComponent("\(id)_\(UUID().uuidString)")
     }
 
     /// Whether somebody saved into this folder of paste/ after Copia made it: a text opened with Open With and written in.
@@ -176,7 +178,7 @@ enum Copia {
         let gone = Set(ids.map(String.init))
         let root = store.dir.appendingPathComponent("paste")
         for d in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey])) ?? []
-        where d.lastPathComponent.split(separator: "_").dropLast().contains(where: { gone.contains(String($0)) }) && written(d) == nil {
+        where gone.contains(d.lastPathComponent.prefix { $0 != "_" }.description) && written(d) == nil {
             try? FileManager.default.removeItem(at: d)
         }
     }

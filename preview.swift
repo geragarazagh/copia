@@ -485,7 +485,10 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         guard edited, let e = entry, let tv = textView, let ts = tv.textStorage else { return }
         let styled = hasStyle(ts) || store.reps(e.id).first?.contains { $0.type == NSPasteboard.PasteboardType.rtf.rawValue } == true
         let rtf = styled ? ts.rtf(from: NSRange(location: 0, length: ts.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]) : nil
-        guard store.edit(e.id, plain: tv.string, rtf: rtf) else { return }   // not written (a full disk): tried again at the next save
+        guard store.edit(e.id, plain: tv.string, rtf: rtf) else {
+            panel?.note(L("The edit was not kept: it could not be written to the disk"))
+            return
+        }
         edited = false
         entry = store.entry(e.id)
         Thumbs.shared.forget(e.id)

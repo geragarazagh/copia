@@ -308,6 +308,7 @@ final class SettingsView: FlippedLayout {
         guard let o = owner, let k = (keep.selectedItem?.representedObject as? String).flatMap(Keep.init) else { return }
         let apply = {
             o.store.keep = k
+            o.store.eraseOlder(than: k)
             o.store.purge()
             o.reload()
             o.panelReload()
