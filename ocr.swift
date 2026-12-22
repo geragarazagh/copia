@@ -30,7 +30,7 @@ import Vision
 // MARK: recognition
 
 /// A line as Vision read it, whichever API did. Boxes are normalized, origin at the bottom left.
-struct Line {
+struct Line: @unchecked Sendable {   // boxOf reads Vision's finished answer
     var text: String
     var box: CGRect
     var boxOf: (Range<String.Index>) -> CGRect?
@@ -52,12 +52,13 @@ func upscaled(_ image: CGImage, _ scale: CGFloat) -> CGImage {
 final class VisionQueue: @unchecked Sendable {   // everything below is read and written under `lock`
     static let shared = VisionQueue()
     private let lock = NSLock()
-    private let limit: Double
+    private let limit: Double?
     private var queue = DispatchQueue(label: "vision")
     private var waiting: [(id: Int, run: () -> Void, fail: (Error) -> Void)] = []
     private var current: Int?
     private var last = 0
-    init(limit: Double = 120) { self.limit = limit }
+    /// Nil: visionLimit, and never more than the two minutes.
+    init(limit: Double? = nil) { self.limit = limit }
 
     func run<T>(_ work: @escaping () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { c in
@@ -76,9 +77,11 @@ final class VisionQueue: @unchecked Sendable {   // everything below is read and
         let job = waiting.removeFirst()
         current = job.id
         queue.async(execute: job.run)
-        DispatchQueue.global().asyncAfter(deadline: .now() + limit) {
-            guard self.ended(job.id, stuck: true) else { return }
-            job.fail(NSError(domain: "Vision", code: 1, userInfo: [NSLocalizedDescriptionKey: "Vision did not answer"]))
+        // Only the id and the failure wait here: the whole job held its picture for the two minutes, 180 MB a screen.
+        let id = job.id, fail = job.fail
+        DispatchQueue.global().asyncAfter(deadline: .now() + (limit ?? min(120, Double(visionLimit)))) {
+            guard self.ended(id, stuck: true) else { return }
+            fail(NSError(domain: "Vision", code: 1, userInfo: [NSLocalizedDescriptionKey: "Vision did not answer"]))
         }
     }
 
@@ -102,21 +105,40 @@ func onVisionQueue<T>(_ work: @escaping () throws -> T) async throws -> T { try 
 /// wide as the Mac has cores, and then all of them hang for good: measured on 4 cores on macOS 13 and
 /// 15, never seen on 12. So never more than two at a time, on any Mac.
 actor Gate {
-    // A stalled request keeps its slot, so a new one enters after waiting 15 s however full it looks.
+    // A stalled request keeps its slot, so when nothing has moved for 15 s the first one waiting enters however full it
+    // looks: one, and the next only after another 15 s with nothing moving. (Each waiting request had 15 s of its own:
+    // the dozen tiles of a large picture, queued together, all went in together, the very crowd the gate is against.)
+    private let patience: Double
     private var free = 2
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [(id: Int, go: CheckedContinuation<Void, Never>)] = []
+    private var last = 0
+    private var moved = DispatchTime.now()
+    init(patience: Double = 15) { self.patience = patience }
     func enter() async {
-        if free > 0 { free -= 1; return }
+        if free > 0 { free -= 1; moved = .now(); return }
+        last += 1
+        let id = last
         await withCheckedContinuation { c in
-            waiting.append(c)
-            Task { try? await Task.sleep(nanoseconds: 15_000_000_000); self.expire() }
+            waiting.append((id, c))
+            Task { await self.watch(id) }
         }
     }
+    // One let in past a full gate takes a slot too, so `free` goes below 0 and its leave() gives back only
+    // what it took; before, each one added a slot for good and the gate widened past two with every slow model.
     func leave() {
-        if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() }
+        moved = .now()
+        if waiting.isEmpty || free < 0 { free += 1 } else { waiting.removeFirst().go.resume() }
     }
-    private func expire() {
-        if !waiting.isEmpty { waiting.removeFirst().resume() }
+    private func watch(_ id: Int) async {
+        while waiting.contains(where: { $0.id == id }) {
+            let left = patience - Double(DispatchTime.now().uptimeNanoseconds - moved.uptimeNanoseconds) / 1e9
+            if left <= 0 {
+                free -= 1; moved = .now()
+                waiting.removeFirst().go.resume()
+            } else {
+                try? await Task.sleep(nanoseconds: UInt64(left * 1e9) + 1_000_000)
+            }
+        }
     }
 }
 let gate = Gate()
@@ -128,14 +150,19 @@ struct VisionStalled: Error {}
 /// limit the app then ignores its hot key until restarted. A stalled request is abandoned.
 nonisolated(unsafe) var visionLimit: UInt64 = 300
 
-/// `language` nil: Vision detects it, line by line. Otherwise that language's model reads everything.
-func read(_ image: CGImage, language: String? = nil) async throws -> [Line] {
+/// One Vision request through the gate, given up after visionLimit seconds; the time runs from its turn, not from its
+/// place in the line, or the last tiles of a large picture ran out of time before they began and their text was missing
+/// without a word. One given up still holds its slot until it ends.
+func throughGate<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
+    await gate.enter()
     let limit = visionLimit
-    return try await withCheckedThrowingContinuation { (c: CheckedContinuation<[Line], Error>) in
+    return try await withCheckedThrowingContinuation { (c: CheckedContinuation<T, Error>) in
         let once = Once()
         Task.detached {
-            do { let lines = try await readNow(image, language: language); if once.first() { c.resume(returning: lines) } }
-            catch { if once.first() { c.resume(throwing: error) } }
+            let r: Result<T, Error>
+            do { r = .success(try await work()) } catch { r = .failure(error) }
+            await gate.leave()
+            if once.first() { c.resume(with: r) }
         }
         Task.detached {
             try? await Task.sleep(nanoseconds: limit * 1_000_000_000)
@@ -144,28 +171,17 @@ func read(_ image: CGImage, language: String? = nil) async throws -> [Line] {
     }
 }
 
-final class Once: @unchecked Sendable {   // `done` is read and written only under `lock`
+/// `language` nil: Vision detects it, line by line. Otherwise that language's model reads everything.
+
+final class Once: @unchecked Sendable {
     private let lock = NSLock()
     private var done = false
     func first() -> Bool { lock.lock(); defer { lock.unlock() }; defer { done = true }; return !done }
 }
 
-func readNow(_ image: CGImage, language: String?) async throws -> [Line] {
-    if #available(macOS 15, *) {
-        await gate.enter()
-        defer { Task { await gate.leave() } }
-        var r = RecognizeTextRequest()
-        r.recognitionLevel = .accurate
-        r.usesLanguageCorrection = true
-        r.minimumTextHeightFraction = 0
-        r.automaticallyDetectsLanguage = language == nil
-        if let language { r.recognitionLanguages = [Locale.Language(identifier: language)] }
-        return try await r.perform(on: image).compactMap { o in
-            guard let t = o.topCandidates(1).first else { return nil }
-            return Line(text: t.string, box: o.boundingBox.cgRect, boxOf: { t.boundingBox(for: $0)?.boundingBox.cgRect })
-        }
-    }
-    return try await onVisionQueue {
+func read(_ image: CGImage, language: String? = nil) async throws -> [Line] {
+    if #available(macOS 15, *) { return try await throughGate { try await readNow(image, language: language) } }
+    return try await onVisionQueue {   // a limit of its own (VisionQueue)
         let r = VNRecognizeTextRequest()
         r.recognitionLevel = .accurate
         r.usesLanguageCorrection = true
@@ -177,6 +193,20 @@ func readNow(_ image: CGImage, language: String?) async throws -> [Line] {
             guard let t = o.topCandidates(1).first else { return nil }
             return Line(text: t.string, box: o.boundingBox, boxOf: { (try? t.boundingBox(for: $0))?.boundingBox })
         }
+    }
+}
+
+@available(macOS 15, *)
+func readNow(_ image: CGImage, language: String?) async throws -> [Line] {
+    var r = RecognizeTextRequest()
+    r.recognitionLevel = .accurate
+    r.usesLanguageCorrection = true
+    r.minimumTextHeightFraction = 0
+    r.automaticallyDetectsLanguage = language == nil
+    if let language { r.recognitionLanguages = [Locale.Language(identifier: language)] }
+    return try await r.perform(on: image).compactMap { o in
+        guard let t = o.topCandidates(1).first else { return nil }
+        return Line(text: t.string, box: o.boundingBox.cgRect, boxOf: { t.boundingBox(for: $0)?.boundingBox.cgRect })
     }
 }
 
