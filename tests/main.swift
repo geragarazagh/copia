@@ -594,6 +594,12 @@ func unit() {
     check(times[1...4].allSatisfy { $0 < 16 }, "a key filters within one frame at 60 Hz (\(times))")
     print(String(format: "search over 5 000 entries: %@ ms per keystroke", times.map { String(format: "%.1f", $0) }.joined(separator: " / ")))
 
+    // Typed on the wrong layout (layouts.swift): read on the others only when nothing holds what was typed.
+    let wrong = ss.find("cfvjk`n", readings: { $0 == "cfvjk`n" ? ["самолёт"] : [] })
+    check(wrong.query == "самолёт" && wrong.hits.count == 5000, "a search on the wrong layout finds (\(wrong.hits.count))")
+    check(ss.find("power", readings: { _ in ["самолёт"] }).query == "power", "a search that finds is left as typed")
+    print("layouts turned on read «ghbdtn» as: \(readingsOnOtherLayouts("ghbdtn"))")
+
     // The paste folder: older than a day goes, the rest stays; at launch everything goes.
     let pdir = tmpDir("paste")
     let ps = try! Store(dir: pdir)

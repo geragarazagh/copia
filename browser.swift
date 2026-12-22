@@ -415,9 +415,9 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         all = store.entries(deleted: pane == .deleted)
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var list = all.filter { inPane($0, pane) }
-        let (hit, byPicture) = store.searchWithPictures(q)
-        found.reset(q, ids: byPicture)
-        foundShort.reset(q, ids: byPicture)
+        let (read, hit, byPicture) = store.find(q, readings: readingsOnOtherLayouts)
+        found.reset(read, ids: byPicture)
+        foundShort.reset(read, ids: byPicture)
         if !q.isEmpty { list = list.filter { hit.contains($0.id) } }
         shown = sorted(list)
         let ids = Set(shown.map(\.id))
