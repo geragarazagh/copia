@@ -12,7 +12,8 @@
 //   not in Low Power Mode, not hot, and nobody has touched it for a minute, as Photos analyses a library; the moment the
 //   person is back the reading waits again.
 // - A match in a picture's text is shown the way Apple shows a found word (Notes', Mail's and Safari's find): the line
-//   of the picture that holds it stands in the row in place of «Image», the word on the system's find highlight.
+//   of the picture that holds it stands in the row in place of «Image», the word on the system's find highlight. A text
+//   is shown the same way: its title when the word is in it, else the line further down that holds it.
 import AppKit
 import IOKit.ps
 
@@ -455,6 +456,20 @@ struct FoundLines {
         query = q.trimmingCharacters(in: .whitespacesAndNewlines)
         ids = query.isEmpty ? [] : found
         made = [:]
+    }
+
+    /// What a found row shows: a picture's line; for anything else its own title while the match is in sight there, else the
+    /// line of the text that holds it, without which the row does not say why it was found. Nil for a match in a link's address alone: the row shows the address already.
+    mutating func line(_ e: Entry, store: Store) -> FoundLine? {
+        if query.isEmpty || ids.contains(e.id) { return line(e.id, store: store) }
+        if let m = made[e.id] { return m }
+        let title = shownTitle(e)
+        var l = foundLine(title, query, lead: 2 * lead)
+        if l == nil || l!.text.hasPrefix("…") && !title.hasPrefix("…"), e.kind != .link {
+            l = store.foundTextLine(e.id, query).flatMap { foundLine($0, query, lead: lead) } ?? l
+        }
+        made[e.id] = l
+        return l
     }
 
     mutating func line(_ id: Int64, store: Store) -> FoundLine? {
