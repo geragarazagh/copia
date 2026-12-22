@@ -22,6 +22,8 @@ final class Ticker {
     func run(_ s: @escaping (Double) -> Bool) {
         stop()
         guard s(0) else { return }
+        // Reduce Motion in macOS: straight to where the motion ends.
+        if !Ticker.manual, NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, !s(1000) { return }
         step = s
         elapsed = 0
         Ticker.live.append(self)
