@@ -107,6 +107,12 @@ func unit() {
     s.click(9); s.toggle(7); s.remove([9]); check(s.order == [7], "delete leaves the order")
     var one = Selection(); one.click(5); check(one.badge(5) == nil, "no badge for one")
 
+    // The queue's order: copies by the setting, picked rows by their numbers.
+    check(queueOrder([0], adding: [1, 2], newestFirst: false, numbered: false) == [0, 1, 2]
+          && queueOrder([0], adding: [1, 2], newestFirst: false, numbered: true) == [0, 1, 2]
+          && queueOrder([0], adding: [1, 2], newestFirst: true, numbered: false) == [2, 1, 0]
+          && queueOrder([0], adding: [1, 2], newestFirst: true, numbered: true) == [1, 2, 0], "queue order")
+
     // Plurals, sizes, facts.
     strings = Bundle.main
     check(counted(1, "object|objects") == "1\u{00A0}object" && counted(4, "object|objects") == "4\u{00A0}objects", "en plurals")
@@ -815,6 +821,11 @@ func queueTests() {
     let top = pb.string(forType: .string)
     check(q.pasted == 1 && top == "last" && q.pending == [2, 0], "a new copy goes first; the older one waits (\(q.pasted), \(top ?? "-"), \(q.pending))")
     q.close()
+    // Rows picked in a list: their numbers are the order, whatever the setting; what waits comes after them.
+    q.open(); key = 100
+    q.add([ids[0]]); q.add([ids[3], ids[1]], numbered: true)
+    check(q.pending == [1, 2, 0] && pb.string(forType: .string) == "last", "picked rows join by their numbers (\(q.pending))")
+    q.close()
     // Copy as Plain Text joins as plain text (0.8: it never reached the queue before); the next item is its text alone.
     q.newestFirst = false
     q.open(); key = 100
@@ -917,6 +928,7 @@ func keysTests() {
     check(vis.count == min(9, pc.shown.count) || vis.count >= 7, "rows in sight: \(vis.count)")
     press(ev(19, .command, "2"))
     check(pastes == 3 && pc.sel.order == [vis[1]], "⌘2 pastes the second row in sight")
+    check(pc.picksForQueue() == nil, "no panel on the screen: the queue's key takes no picks")
     pc.sel.clear(); pc.sel.click(vis[2]); pc.selectionChanged()
     press(ev(8, .command, "c"))
     check(copies.count == 1 && copies[0].0 == [vis[2]] && !copies[0].1, "⌘C copies and joins the queue")

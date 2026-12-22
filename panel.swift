@@ -472,6 +472,17 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         afterChange()
     }
 
+    /// The queue's key with rows picked here: they are used, as a copy uses them, and the panel goes, so the app to paste
+    /// into is in front. Nil with nothing picked or no panel: the key opens or closes the queue as ever.
+    func picksForQueue() -> [Int64]? {
+        guard isVisible, !sel.isEmpty else { return nil }
+        let ids = entries(sel.order).map(\.id)
+        guard !ids.isEmpty else { return nil }
+        used(ids)
+        hide()
+        return ids
+    }
+
     /// Set by the app: picks copied out of the panel join the paste queue when it is open, as any copy does (true: as
     /// plain text).
     var copied: ([Int64], Bool) -> Void = { _, _ in }
