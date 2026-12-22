@@ -594,6 +594,69 @@ func unit() {
     check(times[1...4].allSatisfy { $0 < 16 }, "a key filters within one frame at 60 Hz (\(times))")
     print(String(format: "search over 5 000 entries: %@ ms per keystroke", times.map { String(format: "%.1f", $0) }.joined(separator: " / ")))
 
+    // Faults found on 2026-12-22 (Claude Duet's reading).
+    do {
+        let d = tmpDir("faults"), day = 86400.0
+        var fs: Store! = try! Store(dir: d)
+        func put(_ t: String, at: Date = Date(), concealed: Bool = false) -> Int64 {
+            let (e, it) = prepare(textSnap(t), dir: d, at: at)!
+            var c = e; c.concealed = concealed
+            return fs.add(c, it)
+        }
+        // Deleted on day 29 of a 30-day history: its own 30 days, as the label says; put back, not gone within the hour.
+        let t0 = Date(), aged = put("aged", at: t0.addingTimeInterval(-29 * day))
+        fs.delete([aged]); fs.purge(now: t0.addingTimeInterval(2 * day))
+        check(fs.entry(aged) != nil, "Recently Deleted keeps an old copy for its 30 days")
+        fs.purge(now: t0.addingTimeInterval(31 * day)); check(fs.entry(aged) == nil, "and lets it go after them")
+        let back = put("back", at: t0.addingTimeInterval(-40 * day)); fs.delete([back]); fs.undelete([back]); fs.purge()
+        check(fs.entry(back) != nil, "put back past the keep period: stays")
+        // A concealed text copied again from a place that does not mark it stays concealed.
+        let pw = put("s3cret pass", concealed: true)
+        var (pe, pit) = prepare(textSnap("s3cret pass"), dir: d)!; pe.concealed = false; pe.digest = "other"
+        check(fs.add(pe, pit) == pw && fs.entry(pw)!.concealed, "a password copied again unmarked stays concealed")
+        // The id of an erased newest entry is not given to the next copy.
+        let gone = put("gone"); fs.erase([gone]); check(put("next") > gone, "an erased id is not used again")
+        // Two links under the same words are two things, and the bare words a third; kept ones get the new key.
+        func link(_ u: String) -> Int64 {
+            var (e, it) = prepare(textSnap("Read more"), dir: d)!
+            e.kind = .link; e.url = u; e.digest = u; e.key = linkKey(e.key!, u)
+            return fs.add(e, it)
+        }
+        let l1 = link("https://a.example/1"), l2 = link("https://b.example/2"), w = put("Read more")
+        check(Set([l1, l2, w]).count == 3 && link("https://a.example/1") == l1 && fs.entry(l1)!.url == "https://a.example/1", "links with the same words")
+        // One damaged read: nothing is deleted by an answer that broke off.
+        let pic = d.appendingPathComponent("images/kept.png")
+        try! Data([1]).write(to: pic)
+        try! FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: pic.path)
+        var raw: OpaquePointer?
+        sqlite3_open(d.appendingPathComponent("copia.sqlite").path, &raw)
+        sqlite3_exec(raw, "ALTER TABLE originals RENAME TO originals_x", nil, nil, nil)
+        fs.purge(); check(FileManager.default.fileExists(atPath: pic.path), "a purge that cannot read every name deletes no file")
+        sqlite3_exec(raw, "ALTER TABLE originals_x RENAME TO originals", nil, nil, nil)
+        fs.purge(); check(!FileManager.default.fileExists(atPath: pic.path), "read whole, the orphan goes")
+        // Another writer at launch: waited for.
+        fs = nil
+        sqlite3_exec(raw, "PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE", nil, nil, nil)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { sqlite3_exec(raw, "COMMIT", nil, nil, nil) }
+        check((try? Store(dir: d)) != nil, "a busy history is waited for at launch")
+        sqlite3_close(raw)
+        // More texts than the counter keeps: the second asking is answered from the first.
+        let many = (0..<5200).map { i -> Entry in var e = prepare(textSnap("n\(i)"), dir: d)!.0; e.digest = "many\(i)"; return e }
+        var done = false
+        TextStats.shared.prepare(many) { done = true }
+        while !done { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+        var big = many[0]; big.bytes = TextStats.inline + 1
+        check(TextStats.shared.counts(big) != nil, "⌘A over 5 200 texts: the first counts are still there after the last")
+        // A text opened with Open With and saved is the person's work.
+        let work = d.appendingPathComponent("paste/work"); try! FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        try! Data("x".utf8).write(to: work.appendingPathComponent("a.txt"))
+        try! FileManager.default.setAttributes([.creationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: work.path)
+        let st2 = try! Store(dir: d)
+        Copia.cleanPasteFolder(st2, all: true); check(FileManager.default.fileExists(atPath: work.path), "a saved Open With file outlives a launch")
+        Copia.cleanPasteFolder(st2, all: true, now: Date(timeIntervalSinceNow: 31 * day)); check(!FileManager.default.fileExists(atPath: work.path), "and goes after 30 days")
+        try? FileManager.default.removeItem(at: d)
+    }
+
     // The paste folder: older than a day goes, the rest stays; at launch everything goes.
     let pdir = tmpDir("paste")
     let ps = try! Store(dir: pdir)

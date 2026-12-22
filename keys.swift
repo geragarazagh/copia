@@ -120,7 +120,11 @@ struct Keys: Equatable {
         if copy.matches(e) { return .copy }
         if delete.matches(e) { return .delete }
         if delete.code == UInt32(kVK_Delete) && delete.sameKey(e.keyCode) && m == 0 { return .delete }
-        if preview.matches(e) { return .preview }
+        // On QWERTZ the key coded Y prints Z: ⌘Z stays Undo there, and the printed ⌘Y opens the preview.
+        if preview == .previewKey && m == preview.mods {
+            let ch = shortcutKey(e)
+            if ch == "y" || (preview.sameKey(e.keyCode) && ch != "z") { return .preview }
+        } else if preview.matches(e) { return .preview }
         return nil
     }
 }

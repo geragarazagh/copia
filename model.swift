@@ -190,6 +190,7 @@ func prepare(_ s: Snapshot, dir: URL, at date: Date = Date()) -> (Entry, [[Rep]]
         e.title = L("Data")
         e.bytes = items.flatMap { $0 }.reduce(0) { $0 + ($1.data?.count ?? 0) }
     }
+    if let u = e.url, let k = e.key { e.key = linkKey(k, u) }
     e.chars = e.text.count
     return (e, items)
 }
@@ -200,7 +201,8 @@ func prepare(_ s: Snapshot, dir: URL, at date: Date = Date()) -> (Entry, [[Rep]]
 /// from Chrome (which writes a fresh source id each time), made twins. The key is the content a paste gives:
 /// - files: their addresses, in order (twelve Finder files copied again are the same twelve);
 /// - pictures (no files): their PNG files, already named by their SHA-256;
-/// - text, links, colours: the plain text, hashed;
+/// - text, links, colours: the plain text, hashed; a link under other words than its address («Read more») adds the
+///   address (linkKey): two such links are two things, and neither is the bare words;
 /// nil for anything else, which then matches by the digest as before.
 func contentKey(_ items: [[Rep]], data: (Rep) -> Data?) -> String? {
     let furl = NSPasteboard.PasteboardType.fileURL.rawValue, png = NSPasteboard.PasteboardType.png.rawValue
@@ -213,6 +215,8 @@ func contentKey(_ items: [[Rep]], data: (Rep) -> Data?) -> String? {
     if !texts.isEmpty { return "t:" + sha(Data(texts.joined(separator: "\n").utf8)) }
     return nil
 }
+
+func linkKey(_ key: String, _ url: String) -> String { key + "|" + sha(Data(url.utf8)) }
 
 /// The first 300 characters with line breaks and runs of spaces folded: enough for two lines of a row and never
 /// a huge string in a text field (Maccy's popup slowed to a crawl on big clippings, issue #1080).
@@ -336,7 +340,9 @@ final class TextStats: @unchecked Sendable {   // mutable state guarded by lock
     struct Counts { var chars: Int; var words: Int; var tokens: Double }
     static let shared = TextStats()
     static let inline = 32 * 1024
-    static let maxKnown = 4096
+    /// At least this many are kept; a larger selection raises it (prepare), or its first counts were dropped before its
+    /// last were made, the facts line asked again, and one core counted for ever.
+    private var maxKnown = 4096
     private let lock = NSLock()
     private var known: [String: Counts] = [:]
     private var knownOrder: [String] = []
@@ -346,8 +352,8 @@ final class TextStats: @unchecked Sendable {   // mutable state guarded by lock
     private func remember(_ digest: String, _ counts: Counts) {
         if known[digest] == nil {
             knownOrder.append(digest)
-            if knownOrder.count > Self.maxKnown {
-                let drop = knownOrder.count - Self.maxKnown
+            if knownOrder.count > maxKnown {
+                let drop = knownOrder.count - maxKnown
                 for k in knownOrder.prefix(drop) { known.removeValue(forKey: k) }
                 knownOrder.removeFirst(drop)
             }
@@ -383,6 +389,7 @@ final class TextStats: @unchecked Sendable {   // mutable state guarded by lock
     func prepare(_ entries: [Entry], store: Store? = nil, ready: @escaping () -> Void) {
         let dir = store?.dir
         lock.lock()
+        maxKnown = max(maxKnown, entries.count + 1024)
         var todo: [(id: Int64, digest: String, text: String?)] = []
         for e in entries where e.kind != .files && e.kind != .image && !e.digest.isEmpty
             && known[e.digest] == nil && !pending.contains(e.digest) {

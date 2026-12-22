@@ -24,6 +24,9 @@ let recentlyDeletedDays: TimeInterval = 30
 final class Store {
     let dir: URL
     private var db: OpaquePointer?
+    /// The highest id this process has seen. SQLite gives a freed highest id to the next row; pictures and Quick Look files
+    /// are cached by id, so an erased entry's content showed up under the copy made after it.
+    private var topID: Int64 = 0
 
     init(dir: URL) throws {
         self.dir = dir
@@ -38,12 +41,13 @@ final class Store {
             throw StoreError(message: String(cString: sqlite3_errmsg(db)))
         }
         chmod(path, 0o600)
+        // copia-cli writes the same database while the app runs: a writer waits for the other instead of failing. Before
+        // every other statement: the WAL switch below already needs the lock (two CLI commands at once failed on it).
+        try exec("PRAGMA busy_timeout = 3000")
         // auto_vacuum must be set before the first table exists; incremental, so a purge gives the space back
         // in small steps instead of rewriting the whole file (ClipBook's SQLiteHistoryStore does the same).
         try exec("PRAGMA auto_vacuum = INCREMENTAL")
         try exec("PRAGMA journal_mode = WAL")
-        // copia-cli writes the same database while the app runs: a writer waits for the other instead of failing.
-        try exec("PRAGMA busy_timeout = 3000")
         try exec("PRAGMA synchronous = NORMAL")
         try exec("PRAGMA foreign_keys = ON")
         try exec("PRAGMA journal_size_limit = 4194304")
@@ -105,6 +109,17 @@ final class Store {
             run("PRAGMA user_version = 4")
             run("COMMIT")
         }
+        // Version 5 (2026-12-22): a titled link's key holds its address too (contentKey), so kept ones take the new key.
+        if query("PRAGMA user_version", [], { int($0, 0) }).first ?? 0 < 5 {
+            run("BEGIN")
+            for (id, url) in query("SELECT id, url FROM entries WHERE kind = 'link' AND url IS NOT NULL", [], { (int($0, 0), colText($0, 1) ?? "") }) {
+                guard let k = contentKey(reps(id), data: { self.data($0) }) else { continue }
+                run("UPDATE entries SET ckey = ? WHERE id = ?", [linkKey(k, url), id])
+            }
+            run("PRAGMA user_version = 5")
+            run("COMMIT")
+        }
+        topID = query("SELECT MAX(id) FROM entries", [], { int($0, 0) }).first ?? 0
     }
 
     /// Entries with the same content key become one: the newest copy stays (a live one before one in Recently
@@ -151,27 +166,34 @@ final class Store {
                 insertReps(id, items)
                 run("""
                     UPDATE entries SET kind = ?, title = ?, text = ?, bytes = ?, count = ?, width = ?, height = ?, thumb = \(thumb),
-                    digest = ?, concealed = ?, url = ?, picture = \(picture), ckey = ?, chars = ? WHERE id = ?
+                    digest = ?, concealed = MAX(concealed, ?), url = ?, picture = \(picture), ckey = ?, chars = ? WHERE id = ?
                     """, [e.kind.rawValue, e.title, e.text, e.bytes, e.count, e.width, e.height, e.thumb, e.digest,
                           e.concealed ? 1 : 0, e.url, e.picture, e.key, ch, id])
                 run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)", [id, folded])
             }
-            run("COMMIT")
-            return id
+            return commit() ? id : 0
         }
         run("BEGIN")
         // A failed insert (busy past the timeout, a text past SQLite's length limit) leaves last_insert_rowid at an
         // older row: the search text and the types below would overwrite that entry's. 0 is no entry.
         guard run("""
-            INSERT INTO entries(copied, app, kind, title, text, bytes, count, width, height, thumb, digest, concealed, url, picture, ckey, chars)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """, [e.copied.timeIntervalSince1970, e.app, e.kind.rawValue, e.title, e.text, e.bytes, e.count, e.width,
+            INSERT INTO entries(id, copied, app, kind, title, text, bytes, count, width, height, thumb, digest, concealed, url, picture, ckey, chars)
+            VALUES (MAX(?, COALESCE((SELECT MAX(id) FROM entries), 0)) + 1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """, [topID, e.copied.timeIntervalSince1970, e.app, e.kind.rawValue, e.title, e.text, e.bytes, e.count, e.width,
                   e.height, e.thumb, e.digest, e.concealed ? 1 : 0, e.url, e.picture, e.key, ch]) else { run("ROLLBACK"); return 0 }
         let id = sqlite3_last_insert_rowid(db)
         run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)", [id, folded])
         insertReps(id, items)
-        run("COMMIT")
+        guard commit() else { return 0 }
+        topID = max(topID, id)
         return id
+    }
+
+    /// A full disk shows at COMMIT, not at the statements before it: what was not written is no entry.
+    private func commit() -> Bool {
+        if run("COMMIT") { return true }
+        run("ROLLBACK")
+        return false
     }
 
     private func insertReps(_ id: Int64, _ items: [[Rep]]) {
@@ -367,23 +389,33 @@ final class Store {
     var restored: (([Int64]) -> Void)?
 
     func undelete(_ ids: [Int64]) {
+        // One older than the keep period would go at the next purge, within the hour: it counts as copied now.
+        let now = Date().timeIntervalSince1970, oldest = keep.seconds.map { now - $0 } ?? 0
         run("BEGIN")
-        for id in ids { run("UPDATE entries SET deleted = NULL WHERE id = ?", [id]) }
+        for id in ids {
+            run("UPDATE entries SET deleted = NULL, copied = CASE WHEN copied < ? THEN ? ELSE copied END WHERE id = ?", [oldest, now, id])
+        }
         run("COMMIT")
         restored?(ids)
     }
 
-    /// Removes for good what Recently Deleted has kept 30 days and what is older than the keep-history setting, then
-    /// every image or blob file no row names any more. Run at launch and every hour.
+    /// Removes for good what Recently Deleted has kept 30 days and what of the history is older than the keep-history
+    /// setting (a deleted entry has its 30 days whatever its age: that is what its label says), then every image or blob file no row names any more. Run at launch and every hour.
     func purge(now: Date = Date()) {
         let t = now.timeIntervalSince1970
         run("DELETE FROM entries WHERE deleted IS NOT NULL AND deleted < ?", [t - recentlyDeletedDays * 86400])
-        if let s = keep.seconds { run("DELETE FROM entries WHERE copied < ?", [t - s]) }
+        // A setting that could not be read is not «30 days»: nothing goes by it.
+        guard let kept = queryAll("SELECT value FROM settings WHERE key = 'keep'", [], { colText($0, 0) }) else { return }
+        if let s = (kept.first.flatMap { $0.flatMap(Keep.init) } ?? .days30).seconds {
+            run("DELETE FROM entries WHERE deleted IS NULL AND copied < ?", [t - s])
+        }
         // A link's icon (thumb) and page picture are files no representation names: the entry itself does.
-        let used = Set(query("""
+        // Read whole or not at all: after a damaged page the names behind it would be missing here and their files deleted.
+        guard let names = queryAll("""
             SELECT file FROM reps WHERE file IS NOT NULL UNION SELECT file FROM originals WHERE file IS NOT NULL
             UNION SELECT thumb FROM entries WHERE thumb IS NOT NULL UNION SELECT picture FROM entries WHERE picture IS NOT NULL
-            """, [], { colText($0, 0) ?? "" }))
+            """, [], { colText($0, 0) ?? "" }) else { return }
+        let used = Set(names)
         let fm = FileManager.default
         for sub in ["images", "blobs"] {
             for f in (try? fm.contentsOfDirectory(atPath: dir.appendingPathComponent(sub).path)) ?? [] where !used.contains(sub + "/" + f) {
@@ -455,10 +487,10 @@ final class Store {
 
     // MARK: settings
 
-    /// Entries, kept or in Recently Deleted, that a shorter keep period would remove for good.
+    /// Entries of the history that a shorter keep period would remove for good (Recently Deleted keeps its own 30 days).
     func olderThan(_ k: Keep, now: Date = Date()) -> Int {
         guard let s = k.seconds else { return 0 }
-        return query("SELECT COUNT(*) FROM entries WHERE copied < ?", [now.timeIntervalSince1970 - s], { int($0, 0) }).first.map(Int.init) ?? 0
+        return query("SELECT COUNT(*) FROM entries WHERE deleted IS NULL AND copied < ?", [now.timeIntervalSince1970 - s], { int($0, 0) }).first.map(Int.init) ?? 0
     }
 
     var keep: Keep {
@@ -521,12 +553,21 @@ final class Store {
         return rc == SQLITE_DONE
     }
 
-    private func query<T>(_ sql: String, _ args: [Any?], _ row: (OpaquePointer) -> T) -> [T] {
-        guard let s = statement(sql, args) else { return [] }
+    private func query<T>(_ sql: String, _ args: [Any?], _ row: (OpaquePointer) -> T) -> [T] { rows(sql, args, row).rows }
+
+    /// The rows, or nil when the read broke off before the end: for whoever deletes what is not in the answer.
+    private func queryAll<T>(_ sql: String, _ args: [Any?], _ row: (OpaquePointer) -> T) -> [T]? {
+        let r = rows(sql, args, row)
+        return r.whole ? r.rows : nil
+    }
+
+    private func rows<T>(_ sql: String, _ args: [Any?], _ row: (OpaquePointer) -> T) -> (rows: [T], whole: Bool) {
+        guard let s = statement(sql, args) else { return ([], false) }
         defer { sqlite3_finalize(s) }
         var out: [T] = []
-        while sqlite3_step(s) == SQLITE_ROW { out.append(row(s)) }
-        return out
+        var rc = sqlite3_step(s)
+        while rc == SQLITE_ROW { out.append(row(s)); rc = sqlite3_step(s) }
+        return (out, rc == SQLITE_DONE)
     }
 }
 

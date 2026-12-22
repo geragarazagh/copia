@@ -67,6 +67,14 @@ let dataDir = arg("--data").map { URL(fileURLWithPath: $0) }
 let store: Store
 do { store = try Store(dir: dataDir) } catch {
     FileHandle.standardError.write(Data("Cannot open \(dataDir.path): \(error)\n".utf8))
+    if arg("--data") == nil {   // the real app: it quit without a word (a trial or a test only prints)
+        let a = NSAlert()
+        a.messageText = "Copia can’t open its history."
+        a.informativeText = "\((error as? Store.StoreError)?.message ?? error.localizedDescription)\n\(dataDir.path)"
+        NSApplication.shared.setActivationPolicy(.accessory)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        a.runModal()
+    }
     exit(1)
 }
 

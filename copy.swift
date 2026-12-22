@@ -129,12 +129,17 @@ enum Copia {
         return (pb.changeCount, got, expected)
     }
 
-    /// Temporary paste files live 24 h; all of them go at launch (nothing can still be waiting to paste them).
+    /// Temporary paste files live 24 h; all of them go at launch (nothing can still be waiting to paste them). A file
+    /// written after Copia made it is a person's own work now (a text opened with Open With and saved): it stays 30 days.
     static func cleanPasteFolder(_ store: Store, all: Bool, now: Date = Date()) {
         let root = store.dir.appendingPathComponent("paste")
         let fm = FileManager.default
         for d in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey])) ?? [] {
             let made = (try? d.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            // 5 s: Copia's own write of a large text ends after its folder was made.
+            let saved = ((try? fm.contentsOfDirectory(at: d, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+                .compactMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }.max()
+            if let saved, saved.timeIntervalSince(made) > 5, now.timeIntervalSince(saved) < 30 * 86400 { continue }
             if all || now.timeIntervalSince(made) > 24 * 3600 { try? fm.removeItem(at: d) }
         }
     }
