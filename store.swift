@@ -415,7 +415,7 @@ final class Store {
         // A link that is its own address (no url) keeps it whatever its length: without it the row, the drag and Open in
         // Browser had the page's title for an address.
         let textExpr = includeText ? "text"
-            : "CASE WHEN (kind = 'files' AND count <= 100) OR (kind != 'files' AND bytes <= \(Entry.inlineTextLimit)) OR (kind = 'link' AND url IS NULL) THEN text ELSE '' END"
+            : "CASE WHEN (kind = 'files' AND count <= 5000) OR (kind != 'files' AND bytes <= \(Entry.inlineTextLimit)) OR (kind = 'link' AND url IS NULL) THEN text ELSE '' END"
         return query("""
             SELECT id, copied, app, kind, title, \(textExpr), bytes, count, width, height, thumb, digest, deleted, concealed, url, picture, ckey, chars
             FROM entries WHERE \(w) ORDER BY copied DESC, id DESC

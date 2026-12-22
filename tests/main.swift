@@ -119,6 +119,11 @@ func nightTests() {
     Copia.cleanPasteFolder(s, all: true, held: Copia.filesOnClipboard(pb))
     check(Copia.filesOnClipboard(pb).count == 1 && fm.fileExists(atPath: Copia.filesOnClipboard(pb)[0].path), "a launch leaves the file the clipboard names")
 
+    // A copy of more than a hundred pictures is among the pictures.
+    let many = (0..<150).map { i in [Rep(type: furl, data: Data("file:///tmp/p\(i).png".utf8))] }
+    let lot = put(Snapshot(items: many, source: "com.apple.finder"))
+    check(inPane(s.entries().first { $0.id == lot }!, .images), "150 pictures copied in Finder are in Images")
+
     // Marked by 1Password's older marker; a file's name never hides the file; the menu for Open With writes nothing.
     let was = files("paste").count
     let menu = makeOpenWithMenu([s.entry(nul)!], store: s, target: NSObject(), action: #selector(NSObject.description))
