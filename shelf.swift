@@ -27,6 +27,12 @@ final class Shelf: NSObject {
         queue.open()
     }
 
+    /// Rows picked in a list go into the queue by their numbers, open already or opened for them.
+    func take(_ ids: [Int64]) {
+        if !queue.isOpen { open() }
+        queue.add(ids, numbered: true)
+    }
+
     func close() { queue.close() }
 }
 

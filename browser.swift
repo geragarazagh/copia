@@ -534,6 +534,19 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         pasteInto()
     }
 
+    /// The queue's key with items picked in this window, when it is the one in front (the panel's picksForQueue). The
+    /// window stays with nothing picked, so the key pressed again closes the queue and never adds the same items twice.
+    func picksForQueue() -> [Int64]? {
+        guard window?.isKeyWindow == true, pane != .deleted, pane != .settings, !order.isEmpty else { return nil }
+        let ids = order
+        used()
+        order = []
+        content.items?.select([])
+        selectionChanged(to: [])
+        flashStatus(String(format: L("Added to Paste Queue: %@"), counted(ids.count, "object|objects")))
+        return ids
+    }
+
     @objc func showInFinderFromMenu(_ sender: Any?) { showInFinder(picked, store: store) }
     @objc func openInBrowserFromMenu(_ sender: Any?) { openInBrowser(picked) }
 

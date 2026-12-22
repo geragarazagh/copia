@@ -160,7 +160,7 @@ final class App: NSObject, NSApplicationDelegate {
         if trial { listenForTrialMouse() }
 
         hotKeyAction = { [weak self] in self?.panel.toggle() }
-        queueKeyAction = { [weak self] in self?.shelf.toggle() }
+        queueKeyAction = { [weak self] in self?.queueKey() }
         if !trial { registerHotKey() }
         if CommandLine.arguments.contains("--show") { panel.show() }
         // --queue: the paste queue open at launch; in a trial it also watches the clipboard (the agents' own session's
@@ -213,6 +213,12 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     @objc func checkForUpdates() { updater?.check() }
+
+    /// The Paste Queue key: rows picked in the panel or in the big window in front go into the queue, which opens for them;
+    /// with nothing picked it opens or closes the queue.
+    func queueKey() {
+        if let ids = panel.picksForQueue() ?? browser.picksForQueue() { shelf.take(ids) } else { shelf.toggle() }
+    }
 
     /// Pasting needs Accessibility (paste.swift). The first time Return finds it off, Copia says once what it is for and
     /// lets macOS ask; until it is on, Return copies and the person presses ⌘V. From Settings («Allow…») it asks again,

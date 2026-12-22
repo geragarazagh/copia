@@ -13,7 +13,7 @@ Local macOS clipboard manager in plain Swift + AppKit + SQLite WAL (`~/.local/sh
 - `icons.swift` — a link's tab icon (Safari's pick) fetched when the copy carried none: one page head and one icon file, ephemeral session, no cookies.
 - `copy.swift`, `paste.swift` — one-write multi-paste (`writeObjects`), concealed/host-only preservation, `CGEventPostToPid` + `--paste-to PID` fresh-process TCC helper.
 - `panel.swift`, `place.swift`, `rows.swift`, `preview.swift`, `motion.swift` — Spotlight-style `⌥⌘C` panel, 15 Grids-aligned places with soft-magnet drag, search in SQLite (`instr()` over folded text in `search_text` and `picture_text`), Quick Look/editable preview.
-- `queue.swift`, `deck.swift`, `drag.swift`, `shelf.swift` — `⌃⌥C` Paste Queue floating deck with zero-Accessibility promised-data sequential `⌘V`.
+- `queue.swift`, `deck.swift`, `drag.swift`, `shelf.swift` — `⌃⌥C` Paste Queue floating deck with zero-Accessibility promised-data sequential `⌘V`. Its key with rows picked in the panel or the big window puts them in by their numbers (`App.queueKey`, `queueOrder` in `selection.swift`).
 - `browser.swift`, `views.swift`, `settings.swift`, `keys.swift` — Finder-style big window (`⌘,`) and Settings pane.
 
 ## Build & Test

@@ -6,6 +6,8 @@
 // Copia for the bytes. An ask while ⌘ is held (⌘V), or after a key or a click made since the item was put there (Edit >
 // Paste, a Paste button), is a paste; reads with nothing behind them (another clipboard tool, a background check) only
 // get the data. When the asks of one paste have stopped for a moment, the next item takes its place.
+// Rows already in the history join it too: picked in the panel or the big window, the queue's key puts them in, by their
+// numbers, and opens it (App.queueKey), so a run copied before anyone thought of the queue is still pasted one by one.
 import AppKit
 import Carbon.HIToolbox
 
@@ -115,14 +117,14 @@ final class PasteQueue: NSObject {
     }
 
     /// A copy seen while the queue is open (the monitor's, or picks copied out of either of Copia's windows), in order;
-    /// `plain`: copied as plain text, and pasted so.
-    func add(_ new: [Int64], plain: Bool = false) {
+    /// `plain`: copied as plain text, and pasted so; `numbered`: rows picked in a list, pasted by their numbers.
+    func add(_ new: [Int64], plain: Bool = false, numbered: Bool = false) {
         guard isOpen, !new.isEmpty else { return }
         let was = ids.count
         ids += new
         let added = Array(was..<ids.count)
         if plain { plainAt.formUnion(added) }
-        pending = newestFirst ? added.reversed() + pending : pending + added
+        pending = queueOrder(pending, adding: added, newestFirst: newestFirst, numbered: numbered)
         onChange(.added(was))
         // The copy itself is on the clipboard now; the queue's next item goes back on top of it.
         place()

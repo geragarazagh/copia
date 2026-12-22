@@ -74,3 +74,11 @@ struct Selection: Equatable {
         if let c = cursor, ids.contains(c) { cursor = order.last }
     }
 }
+
+/// The paste queue's waiting places after `added` join it. Copies join in the order set in Settings (Paste Order): at the
+/// end, or, newest first, in front and the latest first. Rows picked in a list carry their numbers, and the numbers are
+/// the order they paste in whatever the setting says: at the end, or, newest first, in front of what waits.
+func queueOrder(_ pending: [Int], adding added: [Int], newestFirst: Bool, numbered: Bool) -> [Int] {
+    guard newestFirst else { return pending + added }
+    return (numbered ? added : added.reversed()) + pending
+}
