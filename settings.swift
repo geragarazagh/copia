@@ -292,7 +292,9 @@ final class SettingsView: FlippedLayout {
         guard !trial else { return }
         do {
             if login.state == .on {
-                if loginItem.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() } else { try loginItem.register() }
+                if loginItem.status != .requiresApproval { try loginItem.register() }
+                // Switched off by the person in System Settings before: only there it goes on again.
+                if loginItem.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
             } else {
                 try loginItem.unregister()
             }
