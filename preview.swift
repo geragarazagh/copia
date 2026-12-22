@@ -429,7 +429,12 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
 
     /// The stored rich text when there is one, else the plain text in the system font.
     private func attributed(_ e: Entry) -> NSAttributedString {
-        let reps = store.reps(e.id).first ?? []
+        let items = store.reps(e.id), reps = items.first ?? []
+        // A copy of several texts: all of them, as the row and the search have them; an edit saves what is shown here.
+        if items.count > 1 {
+            return NSAttributedString(string: e.text.isEmpty && e.hasText ? store.text(e.id) : e.text,
+                                      attributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.labelColor])
+        }
         if let r = reps.first(where: { $0.type == NSPasteboard.PasteboardType.rtf.rawValue }), let d = store.data(r),
            let a = NSAttributedString(rtf: d, documentAttributes: nil) { return a }
         let plain = reps.first { $0.type == NSPasteboard.PasteboardType.string.rawValue }.flatMap(store.data)
@@ -453,7 +458,7 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         var parts: [String] = []
         if let tv = textView {
             let t = tv.string
-            let lines = t.isEmpty ? 0 : t.split(separator: "\n", omittingEmptySubsequences: false).count
+            let lines = t.isEmpty ? 0 : t.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count   // «\r\n» is one character
             parts = [sizeText(t.utf8.count), counted(t.count, "character|characters"), counted(wordCount(t), "word|words"),
                      counted(lines, "line|lines"), "≈\u{00A0}" + counted(roundTokensUp(tokenEstimate(t)), "token|tokens")]
         } else {
@@ -478,10 +483,10 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     /// Saves an edited text into the entry (the list shows it at once).
     func save() {
         guard edited, let e = entry, let tv = textView, let ts = tv.textStorage else { return }
-        edited = false
         let styled = hasStyle(ts) || store.reps(e.id).first?.contains { $0.type == NSPasteboard.PasteboardType.rtf.rawValue } == true
         let rtf = styled ? ts.rtf(from: NSRange(location: 0, length: ts.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]) : nil
-        store.edit(e.id, plain: tv.string, rtf: rtf)
+        guard store.edit(e.id, plain: tv.string, rtf: rtf) else { return }   // not written (a full disk): tried again at the next save
+        edited = false
         entry = store.entry(e.id)
         Thumbs.shared.forget(e.id)
         panel?.reload()
@@ -633,6 +638,14 @@ final class EntryTextView: NSTextView {
         guard concealed else { super.cut(sender); return }
         guard isEditable, copyConcealed() else { return }
         insertText("", replacementRange: selectedRange())
+    }
+
+    /// Paste from the right-click menu too goes the way ⌘V goes (pasteText): AppKit's own paste reads HTML, and a page's
+    /// pictures are then fetched from the network, and on macOS 26 trips over direction marks. A rich copy keeps AppKit's.
+    override func paste(_ sender: Any?) {
+        let pb = NSPasteboard.general
+        guard pb.availableType(from: [.rtfd, .rtf]) == nil, isEditable, let t = pb.string(forType: .string) else { super.paste(sender); return }
+        insertText(t, replacementRange: selectedRange())
     }
 
     @discardableResult func copyConcealed(to pb: NSPasteboard = .general) -> Bool {

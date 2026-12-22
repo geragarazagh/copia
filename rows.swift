@@ -67,7 +67,14 @@ final class EntryCell: NSTableCellView {
         title.stringValue = shownTitle(e)
         meta.stringValue = metaText(e)
         showFound()
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(spokenTitle(e) + ", " + kindLabel(e) + ", " + (e.concealed ? timeText(e.copied) : meta.stringValue))
     }
+
+    /// VoiceOver's press on a row: picks it, as a click does.
+    var press: () -> Void = {}
+    override func accessibilityPerformPress() -> Bool { press(); return true }
 
     private func showFound() {
         guard let found, let font = title.font else { return }
@@ -88,6 +95,7 @@ final class EntryCell: NSTableCellView {
 
     func update(selected s: Bool, badge n: Int?, focused f: Bool) {
         selected = s; focused = f
+        setAccessibilitySelected(s)
         let strong = s && f
         title.textColor = strong ? .alternateSelectedControlTextColor : .labelColor
         showFound()
@@ -116,6 +124,9 @@ final class EntryCell: NSTableCellView {
     var titleAttributed: NSAttributedString { title.attributedStringValue }
     var numberShown: String? { number.isHidden ? nil : number.stringValue }
 }
+
+/// A title as VoiceOver may say it: a password manager's copy is on the screen in clear by design, but not read to a room.
+func spokenTitle(_ e: Entry) -> String { e.concealed ? L("Concealed item") : shownTitle(e) }
 
 /// The height of a kind offered by «/».
 let kindRowH: CGFloat = 40
@@ -274,7 +285,7 @@ final class Thumbs {
 
     /// The picture of an entry at `side` points (the panel's rows: 40; the big window's icons: up to 128).
     func thumb(_ e: Entry, store: Store, side: CGFloat = 40) -> NSImage {
-        let key = "\(e.id)-\(Int(side))"
+        let key = "\(e.id)-\(Int(side))-\(e.digest.prefix(16))"   // the digest: edited or copied again, it is another picture
         if let i = cache[key] { touch(key); return i }
         let i = make(e, store: store, side: side)
         storeThumb(i, for: key)

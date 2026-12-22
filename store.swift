@@ -132,6 +132,8 @@ final class Store {
             guard let keep = rows.first else { continue }
             let latest = rows.map(\.1).max() ?? keep.1
             run("UPDATE entries SET copied = ? WHERE id = ?", [latest, keep.0])
+            // One of them came from a password manager: the one left is marked as such.
+            run("UPDATE entries SET concealed = (SELECT MAX(concealed) FROM entries WHERE ckey = ?) WHERE id = ?", [k, keep.0])
             for r in rows.dropFirst() { run("DELETE FROM entries WHERE id = ?", [r.0]) }
         }
     }
@@ -152,7 +154,7 @@ final class Store {
         let ch = e.charCount
         let folded = Data(fold(e.searchable(shownTitle(e))))
         if let (id, digest, kind) = found {
-            run("BEGIN")
+            guard begin() else { return 0 }
             run("UPDATE entries SET copied = ?, app = COALESCE(?, app), deleted = NULL WHERE id = ?",
                 [e.copied.timeIntervalSince1970, e.app, id])
             // The same bytes read anew by a newer Copia may be another kind (a bare address an older one kept as text
@@ -173,7 +175,7 @@ final class Store {
             }
             return commit() ? id : 0
         }
-        run("BEGIN")
+        guard begin() else { return 0 }
         // A failed insert (busy past the timeout, a text past SQLite's length limit) leaves last_insert_rowid at an
         // older row: the search text and the types below would overwrite that entry's. 0 is no entry.
         guard run("""
@@ -189,11 +191,28 @@ final class Store {
         return id
     }
 
-    /// A full disk shows at COMMIT, not at the statements before it: what was not written is no entry.
+    /// IMMEDIATE: the write lock is taken here, where busy_timeout waits for the other program. A plain BEGIN that reads
+    /// first and writes later fails at once when copia-cli wrote in between, and an edit was lost without a word.
+    private func begin() -> Bool {
+        failed = false
+        return run("BEGIN IMMEDIATE")
+    }
+
+    /// A full disk shows at COMMIT, not at the statements before it: what was not written is no entry. A statement that
+    /// failed before it takes the rest with it, or a copy could keep a new title over old data.
     private func commit() -> Bool {
-        if run("COMMIT") { return true }
+        if !failed, run("COMMIT") { return true }
         run("ROLLBACK")
         return false
+    }
+    private var failed = false   // a statement of the open transaction did not go through
+
+    /// Several statements as one change; true when all of it is in the database.
+    @discardableResult
+    private func change(_ statements: () -> Void) -> Bool {
+        guard begin() else { return false }
+        statements()
+        return commit()
     }
 
     private func insertReps(_ id: Int64, _ items: [[Rep]]) {
@@ -209,12 +228,12 @@ final class Store {
         guard !ids.isEmpty else { return }
         let list = ids.map { "\($0)" }.joined(separator: ",")
         let old = query("SELECT id FROM entries WHERE id IN (\(list)) ORDER BY copied ASC, id ASC", [], { int($0, 0) })
-        run("BEGIN")
-        for (i, id) in old.enumerated() {
-            // A millisecond apart: the newest keeps the top, and «now» is still now to a person.
-            run("UPDATE entries SET copied = ? WHERE id = ?", [now.timeIntervalSince1970 - Double(old.count - 1 - i) * 0.001, id])
+        change {
+            for (i, id) in old.enumerated() {
+                // A millisecond apart: the newest keeps the top, and «now» is still now to a person.
+                run("UPDATE entries SET copied = ? WHERE id = ?", [now.timeIntervalSince1970 - Double(old.count - 1 - i) * 0.001, id])
+            }
         }
-        run("COMMIT")
     }
 
     /// Newest first. Lightweight metadata: texts larger than Entry.inlineTextLimit stay on disk until needed.
@@ -347,7 +366,8 @@ final class Store {
     }
 
     /// Keeps what was read in an entry's pictures ("" for none), only while the entry still holds that content.
-    func setPictureText(_ id: Int64, digest: String, text: String) {
+    @discardableResult
+    func setPictureText(_ id: Int64, digest: String, text: String) -> Bool {
         run("""
             INSERT OR REPLACE INTO picture_text(entry, digest, text, folded)
             SELECT id, ?, ?, ? FROM entries WHERE id = ? AND digest = ?
@@ -364,6 +384,7 @@ final class Store {
             return [:]
         }
         defer { sqlite3_close_v2(ro) }
+        sqlite3_busy_timeout(ro, 3000)
         var s: OpaquePointer?
         guard sqlite3_prepare_v2(ro, "SELECT text FROM entries WHERE id = ?", -1, &s, nil) == SQLITE_OK else { return [:] }
         defer { sqlite3_finalize(s) }
@@ -371,16 +392,16 @@ final class Store {
         for id in ids {
             sqlite3_reset(s)
             sqlite3_bind_int64(s, 1, id)
-            if sqlite3_step(s) == SQLITE_ROW, sqlite3_column_type(s, 0) != SQLITE_NULL {
-                out[id] = String(cString: sqlite3_column_text(s, 0))
-            }
+            if sqlite3_step(s) == SQLITE_ROW, let s, let t = colText(s, 0) { out[id] = t }
         }
         return out
     }
 
     private func entries(where w: String, _ args: [Any?], includeText: Bool) -> [Entry] {
+        // A link that is its own address (no url) keeps it whatever its length: without it the row, the drag and Open in
+        // Browser had the page's title for an address.
         let textExpr = includeText ? "text"
-            : "CASE WHEN (kind = 'files' AND count <= 100) OR (kind != 'files' AND bytes <= \(Entry.inlineTextLimit)) THEN text ELSE '' END"
+            : "CASE WHEN (kind = 'files' AND count <= 100) OR (kind != 'files' AND bytes <= \(Entry.inlineTextLimit)) OR (kind = 'link' AND url IS NULL) THEN text ELSE '' END"
         return query("""
             SELECT id, copied, app, kind, title, \(textExpr), bytes, count, width, height, thumb, digest, deleted, concealed, url, picture, ckey, chars
             FROM entries WHERE \(w) ORDER BY copied DESC, id DESC
@@ -413,42 +434,53 @@ final class Store {
     }
 
     /// Into Recently Deleted (kept 30 days); nothing is removed from disk yet, so ⌘Z only clears the date.
-    func delete(_ ids: [Int64], at date: Date = Date()) {
-        run("BEGIN")
-        for id in ids { run("UPDATE entries SET deleted = ? WHERE id = ?", [date.timeIntervalSince1970, id]) }
-        run("COMMIT")
+    @discardableResult
+    func delete(_ ids: [Int64], at date: Date = Date()) -> Bool {
+        let ok = change { for id in ids { run("UPDATE entries SET deleted = ? WHERE id = ?", [date.timeIntervalSince1970, id]) } }
+        if ok { removed?(ids) }
+        return ok
     }
+
+    /// Entries just deleted (the app takes them out of the paste queue).
+    var removed: (([Int64]) -> Void)?
 
     /// Entries just put back from Recently Deleted (the app reads their pictures if they were never read).
     var restored: (([Int64]) -> Void)?
 
-    func undelete(_ ids: [Int64]) {
+    @discardableResult
+    func undelete(_ ids: [Int64]) -> Bool {
         // One older than the keep period would go at the next purge, within the hour: it counts as copied now.
         let now = Date().timeIntervalSince1970, oldest = keep.seconds.map { now - $0 } ?? 0
-        run("BEGIN")
-        for id in ids {
-            run("UPDATE entries SET deleted = NULL, copied = CASE WHEN copied < ? THEN ? ELSE copied END WHERE id = ?", [oldest, now, id])
-        }
-        run("COMMIT")
+        guard change({
+            for id in ids {
+                run("UPDATE entries SET deleted = NULL, copied = CASE WHEN copied < ? THEN ? ELSE copied END WHERE id = ?", [oldest, now, id])
+            }
+        }) else { return false }
         restored?(ids)
+        return true
     }
 
     /// Removes for good what Recently Deleted has kept 30 days and what of the history is older than the keep-history
     /// setting (a deleted entry has its 30 days whatever its age: that is what its label says), then every image or blob file no row names any more. Run at launch and every hour.
-    func purge(now: Date = Date()) {
+    /// True when entries went, which a window on screen still shows.
+    @discardableResult
+    func purge(now: Date = Date()) -> Bool {
         let t = now.timeIntervalSince1970
+        let before = sqlite3_total_changes(db)
+        defer { run("PRAGMA incremental_vacuum") }
         run("DELETE FROM entries WHERE deleted IS NOT NULL AND deleted < ?", [t - recentlyDeletedDays * 86400])
         // A setting that could not be read is not «30 days»: nothing goes by it.
-        guard let kept = queryAll("SELECT value FROM settings WHERE key = 'keep'", [], { colText($0, 0) }) else { return }
+        guard let kept = queryAll("SELECT value FROM settings WHERE key = 'keep'", [], { colText($0, 0) }) else { return sqlite3_total_changes(db) != before }
         if let s = (kept.first.flatMap { $0.flatMap(Keep.init) } ?? .days30).seconds {
             run("DELETE FROM entries WHERE deleted IS NULL AND copied < ?", [t - s])
         }
+        let went = sqlite3_total_changes(db) != before
         // A link's icon (thumb) and page picture are files no representation names: the entry itself does.
         // Read whole or not at all: after a damaged page the names behind it would be missing here and their files deleted.
         guard let names = queryAll("""
             SELECT file FROM reps WHERE file IS NOT NULL UNION SELECT file FROM originals WHERE file IS NOT NULL
             UNION SELECT thumb FROM entries WHERE thumb IS NOT NULL UNION SELECT picture FROM entries WHERE picture IS NOT NULL
-            """, [], { colText($0, 0) ?? "" }) else { return }
+            """, [], { colText($0, 0) ?? "" }) else { return went }
         let used = Set(names)
         let fm = FileManager.default
         for sub in ["images", "blobs"] {
@@ -460,14 +492,36 @@ final class Store {
                 if now.timeIntervalSince(m) > 600 { try? fm.removeItem(at: u) }
             }
         }
-        run("PRAGMA incremental_vacuum")
+        return went
     }
 
-    /// Removes for good (Recently Deleted's «Delete Immediately…»); the files no row names any more go at the next purge.
-    func erase(_ ids: [Int64]) {
-        run("BEGIN")
-        for id in ids { run("DELETE FROM entries WHERE id = ?", [id]) }
-        run("COMMIT")
+    /// Removes for good (Recently Deleted's «Delete Immediately…»): the rows, their pictures and long texts that no other
+    /// row names, the files made of them to paste or open (paste/, but for one somebody wrote in), and the bytes
+    /// themselves, overwritten in the database and gone from its journal. Only from Recently Deleted: one copied again
+    /// while the question stood on screen is a live entry again and stays.
+    @discardableResult
+    func erase(_ ids: [Int64]) -> Bool {
+        guard !ids.isEmpty else { return true }
+        let list = ids.map { "\($0)" }.joined(separator: ",")
+        let named = """
+            SELECT file FROM reps WHERE file IS NOT NULL AND entry IN (\(list)) UNION SELECT file FROM originals WHERE file IS NOT NULL AND entry IN (\(list))
+            UNION SELECT thumb FROM entries WHERE thumb IS NOT NULL AND id IN (\(list)) UNION SELECT picture FROM entries WHERE picture IS NOT NULL AND id IN (\(list))
+            """
+        let files = query(named, [], { colText($0, 0) ?? "" }).filter { $0.hasPrefix("images/") || $0.hasPrefix("blobs/") }
+        run("PRAGMA secure_delete = ON")
+        defer { run("PRAGMA secure_delete = FAST") }
+        guard change({ run("DELETE FROM entries WHERE deleted IS NOT NULL AND id IN (\(list))") }) else { return false }
+        for f in files {
+            // Nil: could not be read, and then the file stays for the purge.
+            let users = queryAll("""
+                SELECT 1 FROM reps WHERE file = ? UNION ALL SELECT 1 FROM originals WHERE file = ? UNION ALL
+                SELECT 1 FROM entries WHERE thumb = ? OR picture = ? LIMIT 1
+                """, [f, f, f, f], { _ in 1 })
+            if users?.isEmpty == true { try? FileManager.default.removeItem(at: dir.appendingPathComponent(f)) }
+        }
+        Copia.cleanPasteFolder(self, of: ids)
+        run("PRAGMA wal_checkpoint(TRUNCATE)")
+        return true
     }
 
     /// A link's icon fetched after the copy (icons.swift): taken only while the entry is still a link with none, so a
@@ -482,16 +536,18 @@ final class Store {
     /// An edited text replaces the entry's first item: RTF when it carries styling, always the plain text. The copy
     /// as it was is kept once, the first time, so «Revert to Original» can bring it back (ClipBook's Restore). The
     /// entry stays where it was in the list; its title, text, size and digest follow the new content.
-    func edit(_ id: Int64, plain: String, rtf: Data?) {
-        guard let old = entry(id) else { return }
-        run("BEGIN")
-        if !hasOriginal(id) { run("INSERT INTO originals SELECT entry, item, type, data, file FROM reps WHERE entry = ?", [id]) }
-        run("DELETE FROM reps WHERE entry = ? AND item = 0", [id])
-        var reps = [Rep(type: NSPasteboard.PasteboardType.string.rawValue, data: Data(plain.utf8))]
-        if let rtf { reps.append(Rep(type: NSPasteboard.PasteboardType.rtf.rawValue, data: rtf)) }
-        for r in reps { run("INSERT INTO reps(entry, item, type, data, file) VALUES (?,?,?,?,?)", [id, 0, r.type, r.data, nil]) }
-        run("COMMIT")
-        refresh(id, from: self.reps(id), app: old.app)
+    @discardableResult
+    func edit(_ id: Int64, plain: String, rtf: Data?) -> Bool {
+        guard let old = entry(id) else { return false }
+        return change {
+            if !hasOriginal(id) { run("INSERT INTO originals SELECT entry, item, type, data, file FROM reps WHERE entry = ?", [id]) }
+            // The preview shows every text of a copy made of several, and what it saves is all of it.
+            run("DELETE FROM reps WHERE entry = ?", [id])
+            var reps = [Rep(type: NSPasteboard.PasteboardType.string.rawValue, data: Data(plain.utf8))]
+            if let rtf { reps.append(Rep(type: NSPasteboard.PasteboardType.rtf.rawValue, data: rtf)) }
+            for r in reps { run("INSERT INTO reps(entry, item, type, data, file) VALUES (?,?,?,?,?)", [id, 0, r.type, r.data, nil]) }
+            refresh(id, from: self.reps(id), old: old)
+        }
     }
 
     func hasOriginal(_ id: Int64) -> Bool {
@@ -499,22 +555,23 @@ final class Store {
     }
 
     /// Puts the copy back as it was copied.
-    func revert(_ id: Int64) {
-        guard hasOriginal(id), let old = entry(id) else { return }
-        run("BEGIN")
-        run("DELETE FROM reps WHERE entry = ?", [id])
-        run("INSERT INTO reps SELECT entry, item, type, data, file FROM originals WHERE entry = ?", [id])
-        run("DELETE FROM originals WHERE entry = ?", [id])
-        run("COMMIT")
-        refresh(id, from: self.reps(id), app: old.app)
+    @discardableResult
+    func revert(_ id: Int64) -> Bool {
+        guard hasOriginal(id), let old = entry(id) else { return false }
+        return change {
+            run("DELETE FROM reps WHERE entry = ?", [id])
+            run("INSERT INTO reps SELECT entry, item, type, data, file FROM originals WHERE entry = ?", [id])
+            run("DELETE FROM originals WHERE entry = ?", [id])
+            refresh(id, from: self.reps(id), old: old)
+        }
     }
 
     /// The display fields of an entry made again from its items, through the same path a copy takes.
-    private func refresh(_ id: Int64, from items: [[Rep]], app: String?) {
+    private func refresh(_ id: Int64, from items: [[Rep]], old: Entry) {
         let loaded = items.map { $0.map { Rep(type: $0.type, data: data($0)) } }
-        guard var (e, _) = prepare(Snapshot(items: loaded, source: app), dir: dir) else { return }
+        guard var (e, _) = prepare(Snapshot(items: loaded, source: old.app, concealed: old.concealed), dir: dir) else { failed = true; return }
         // An edited text has lost the browser's types, not the page it came from.
-        if e.kind == .text, e.url == nil { e.url = entry(id)?.page }
+        if e.kind == .text, e.url == nil { e.url = old.page }
         run("UPDATE entries SET kind = ?, title = ?, text = ?, bytes = ?, digest = ?, url = ?, picture = ?, ckey = ?, chars = ? WHERE id = ?",
             [e.kind.rawValue, e.title, e.text, e.bytes, e.digest, e.url, e.picture, e.key, e.charCount, id])
         run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)", [id, Data(fold(e.searchable(shownTitle(e))))])
@@ -556,6 +613,7 @@ final class Store {
     }
 
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    nonisolated(unsafe) private static let empty = UnsafeMutablePointer<CChar>.allocate(capacity: 1)
 
     private func statement(_ sql: String, _ args: [Any?]) -> OpaquePointer? {
         var s: OpaquePointer?
@@ -570,7 +628,10 @@ final class Store {
             case let v as Int64: sqlite3_bind_int64(s, n, v)
             case let v as Int: sqlite3_bind_int64(s, n, Int64(v))
             case let v as Double: sqlite3_bind_double(s, n, v)
-            case let v as String: sqlite3_bind_text(s, n, v, -1, Self.transient)
+            // With its length: up to the first NUL a text copied out of a binary or a terminal was cut there. Not a pointer
+            // that may be nil for "", which would be NULL.
+            case var v as String: v.withUTF8 { b in
+                b.withMemoryRebound(to: CChar.self) { _ = sqlite3_bind_text(s, n, $0.baseAddress ?? UnsafePointer(Self.empty), Int32($0.count), Self.transient) } }
             case let v as Data where v.isEmpty: sqlite3_bind_zeroblob(s, n, 0)   // an empty marker type is still a type
             case let v as Data: _ = v.withUnsafeBytes { sqlite3_bind_blob(s, n, $0.baseAddress, Int32(v.count), Self.transient) }
             default: sqlite3_bind_null(s, n)
@@ -581,11 +642,11 @@ final class Store {
 
     @discardableResult
     private func run(_ sql: String, _ args: [Any?] = []) -> Bool {
-        guard let s = statement(sql, args) else { return false }
+        guard let s = statement(sql, args) else { failed = true; return false }
         defer { sqlite3_finalize(s) }
         var rc = sqlite3_step(s)
         while rc == SQLITE_ROW { rc = sqlite3_step(s) }
-        if rc != SQLITE_DONE { FileHandle.standardError.write(Data("SQLite: \(String(cString: sqlite3_errmsg(db))) in \(sql)\n".utf8)) }
+        if rc != SQLITE_DONE { failed = true; FileHandle.standardError.write(Data("SQLite: \(String(cString: sqlite3_errmsg(db))) in \(sql)\n".utf8)) }
         return rc == SQLITE_DONE
     }
 
@@ -609,7 +670,8 @@ final class Store {
 
 private func int(_ s: OpaquePointer, _ i: Int32) -> Int64 { sqlite3_column_int64(s, i) }
 private func colText(_ s: OpaquePointer, _ i: Int32) -> String? {
-    sqlite3_column_type(s, i) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(s, i))
+    guard sqlite3_column_type(s, i) != SQLITE_NULL, let p = sqlite3_column_text(s, i) else { return nil }
+    return String(decoding: UnsafeBufferPointer(start: p, count: Int(sqlite3_column_bytes(s, i))), as: UTF8.self)   // a NUL is a character
 }
 private func blob(_ s: OpaquePointer, _ i: Int32) -> Data? {
     guard sqlite3_column_type(s, i) != SQLITE_NULL else { return nil }

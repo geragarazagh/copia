@@ -16,8 +16,9 @@ enum Copia {
         let plain = NSPasteboard.PasteboardType.string.rawValue
         let texts = sel.compactMap { e, items -> String? in
             guard [.text, .link, .color].contains(e.kind) else { return nil }
-            return items.first { $0.contains { $0.type == plain } }?.first { $0.type == plain }.flatMap(store.data)
-                .flatMap { String(data: $0, encoding: .utf8) }
+            // Every text of a copy made of several, as its row shows them.
+            let own = items.compactMap { $0.first { $0.type == plain }.flatMap(store.data).flatMap { String(data: $0, encoding: .utf8) } }
+            return own.isEmpty ? nil : own.joined(separator: "\n")
         }
         if sel.count > 1 && texts.count == sel.count {
             let it = NSPasteboardItem()
@@ -25,11 +26,13 @@ enum Copia {
             out.append(it)
         } else {
             let images = sel.reduce(0) { $0 + $1.1.filter(isImage).count }
-            let folder = store.dir.appendingPathComponent("paste").appendingPathComponent(UUID().uuidString)
+            let folder = pasteFolder(store, sel.map(\.0.id))
             var k = 0
             for (_, items) in sel {
                 for reps in items {
-                    if isImage(reps), let r = reps.first(where: { $0.type == NSPasteboard.PasteboardType.png.rawValue }), let f = r.file {
+                    // A table from a spreadsheet, a note from OneNote: words with a picture of them beside. It goes back as
+                    // it came, with every type; as a picture file alone its words were gone.
+                    if isImage(reps), !hasOwnWords(reps, store: store), let r = reps.first(where: { $0.type == NSPasteboard.PasteboardType.png.rawValue }), let f = r.file {
                         k += 1
                         let src = store.dir.appendingPathComponent(f)
                         // A real file that outlives the paste: Telegram reads it only when Send is pressed, maybe
@@ -110,6 +113,11 @@ enum Copia {
         if concealed { pb.prepareForNewContents(with: .currentHostOnly) } else { pb.clearContents() }
     }
 
+    static func hasOwnWords(_ reps: [Rep], store: Store) -> Bool {
+        reps.first { $0.type == NSPasteboard.PasteboardType.string.rawValue }.flatMap(store.data)
+            .flatMap { String(data: $0, encoding: .utf8) }.map { !pictureWords(own: $0, read: nil).isEmpty } ?? false
+    }
+
     static func isImage(_ reps: [Rep]) -> Bool {
         !reps.contains { $0.type == NSPasteboard.PasteboardType.fileURL.rawValue }
             && reps.contains { $0.type == NSPasteboard.PasteboardType.png.rawValue && $0.file != nil }
@@ -134,19 +142,48 @@ enum Copia {
         return (pb.changeCount, got, expected)
     }
 
-    /// Temporary paste files live 24 h; all of them go at launch (nothing can still be waiting to paste them). A file
-    /// written after Copia made it is a person's own work now (a text opened with Open With and saved): it stays 30 days.
-    static func cleanPasteFolder(_ store: Store, all: Bool, now: Date = Date()) {
+    /// A new folder in paste/ for files made of these entries. Its name begins with their ids, so an erased entry's files
+    /// are found (cleanPasteFolder(of:)); of a big selection the first ten, which is what a file name holds.
+    static func pasteFolder(_ store: Store, _ ids: [Int64]) -> URL {
+        store.dir.appendingPathComponent("paste").appendingPathComponent((ids.prefix(10).map(String.init) + [UUID().uuidString]).joined(separator: "_"))
+    }
+
+    /// Whether somebody saved into this folder of paste/ after Copia made it: a text opened with Open With and written in.
+    private static func written(_ d: URL) -> Date? {
+        let made = (try? d.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+        // 5 s: Copia's own write of a large text ends after its folder was made.
+        return ((try? FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+            .compactMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }.max()
+            .flatMap { $0.timeIntervalSince(made) > 5 ? $0 : nil }
+    }
+
+    /// Temporary paste files live 24 h; the rest of them go at launch. A file written after Copia made it is a person's own
+    /// work now (a text opened with Open With and saved): it stays 30 days. `held`: files the clipboard still names, which
+    /// it does after Copia was started anew, by an update too; without them the next ⌘V of a picture gave nothing.
+    static func cleanPasteFolder(_ store: Store, all: Bool, held: [URL] = [], now: Date = Date()) {
         let root = store.dir.appendingPathComponent("paste")
         let fm = FileManager.default
-        for d in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey])) ?? [] {
+        let keep = Set(held.map { $0.deletingLastPathComponent().lastPathComponent })
+        for d in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey])) ?? [] where !keep.contains(d.lastPathComponent) {
             let made = (try? d.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
-            // 5 s: Copia's own write of a large text ends after its folder was made.
-            let saved = ((try? fm.contentsOfDirectory(at: d, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
-                .compactMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }.max()
-            if let saved, saved.timeIntervalSince(made) > 5, now.timeIntervalSince(saved) < 30 * 86400 { continue }
+            if let saved = written(d), now.timeIntervalSince(saved) < 30 * 86400 { continue }
             if all || now.timeIntervalSince(made) > 24 * 3600 { try? fm.removeItem(at: d) }
         }
+    }
+
+    /// The files made of erased entries, but for one somebody wrote in.
+    static func cleanPasteFolder(_ store: Store, of ids: [Int64]) {
+        let gone = Set(ids.map(String.init))
+        let root = store.dir.appendingPathComponent("paste")
+        for d in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        where d.lastPathComponent.split(separator: "_").dropLast().contains(where: { gone.contains(String($0)) }) && written(d) == nil {
+            try? FileManager.default.removeItem(at: d)
+        }
+    }
+
+    /// The files Copia's own last write put on the clipboard, if it is still there.
+    static func filesOnClipboard(_ pb: NSPasteboard = .general) -> [URL] {
+        (pb.pasteboardItems ?? []).filter { $0.types.contains(.own) }.compactMap { $0.string(forType: .fileURL).flatMap(URL.init(string:)) }
     }
 }
 
@@ -154,6 +191,8 @@ enum Copia {
 final class TIFFProvider: NSObject, NSPasteboardItemDataProvider {
     /// The providers of the current clipboard content, kept alive until the next write replaces them.
     nonisolated(unsafe) static var live: [TIFFProvider] = []
+    /// Makes the promised pictures now: copia-cli is gone a moment after its write, and a promise dies with it.
+    static func keepPromises(on pb: NSPasteboard = .general) { for it in pb.pasteboardItems ?? [] { _ = it.data(forType: .tiff) } }
     let png: URL?, data: Data?
     init(png: URL) { self.png = png; data = nil }
     init(data: Data) { png = nil; self.data = data }

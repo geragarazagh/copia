@@ -73,6 +73,107 @@ func imageSnap(_ d: Data, app: String? = "com.geragaraza.pixlift") -> Snapshot {
     Snapshot(items: [[Rep(type: png, data: d)]], source: app)
 }
 
+/// The roast of 2026-12-22, second half: each check failed on the code before it.
+func nightTests() {
+    let d = tmpDir("night"), fm = FileManager.default
+    defer { try? fm.removeItem(at: d) }
+    let s = try! Store(dir: d)
+    func put(_ snap: Snapshot) -> Int64 { let (e, it) = prepare(snap, dir: d)!; return s.add(e, it) }
+    func files(_ sub: String) -> [String] { ((try? fm.contentsOfDirectory(atPath: d.appendingPathComponent(sub).path)) ?? []) }
+
+    // Erased: the picture, the long text and the files made to paste them are off the disk at once, whatever their age, and
+    // the words are out of the database's own files.
+    let secret = "correct-horse-battery-staple"
+    let shot = put(imageSnap(testImage("S", (0.1, 0.2, 0.3)))), other = put(imageSnap(testImage("O", (0.3, 0.2, 0.1))))
+    let long = put(textSnap(secret + String(repeating: " long", count: 80_000))), short = put(textSnap(secret))
+    _ = entryFiles(s.entry(shot)!, store: s, forOpening: true); _ = entryFiles(s.entry(other)!, store: s, forOpening: true)
+    check(files("images").count == 2 && files("blobs").count == 1 && files("paste").count == 2, "before: two pictures, a long text, two paste folders")
+    s.delete([shot, long, short]); s.erase([shot, long, short])
+    check(files("images").count == 1 && files("blobs").isEmpty && files("paste").count == 1 && files("paste")[0].hasPrefix("\(other)_"), "erased: its files are gone, the others' stay")
+    let bytes = ["copia.sqlite", "copia.sqlite-wal"].reduce(Data()) { $0 + ((try? Data(contentsOf: d.appendingPathComponent($1))) ?? Data()) }
+    check(bytes.range(of: Data(secret.utf8)) == nil, "erased: the words are not in the database's files either")
+
+    // A NUL is a character of the text, not its end.
+    let nul = put(textSnap("before\0after"))
+    check(s.entry(nul)!.text == "before\0after" && Store.readTexts([nul], in: d)[nul] == "before\0after" && s.search("after").contains(nul), "a text with a NUL is kept whole")
+
+    // A long address under a page's title is still the address.
+    let longURL = "https://example.com/?q=" + String(repeating: "a", count: 3000)
+    let lk = put(Snapshot(items: [[Rep(type: str, data: Data(longURL.utf8)), Rep(type: "public.url-name", data: Data("A page".utf8))]], source: "com.apple.Safari"))
+    check(s.entries().first { $0.id == lk }?.address == longURL, "a titled link over 2 KB keeps its address in the lists")
+
+    // Several texts in one copy: joined whole, shown whole, edited whole.
+    let two = put(Snapshot(items: [[Rep(type: str, data: Data("one".utf8))], [Rep(type: str, data: Data("two".utf8))]], source: "x"))
+    let pb = NSPasteboard(name: .init("copia-night-\(getpid())"))
+    Copia.write([two, nul].map { (s.entry($0)!, s.reps($0)) }, store: s, to: pb)
+    check(pb.string(forType: .string)?.hasPrefix("one\ntwo\n") == true, "joined with another: both of its texts")
+    check(s.edit(two, plain: "one\ntwo!", rtf: nil) && s.entry(two)!.text == "one\ntwo!" && s.revert(two) && s.entry(two)!.text == "one\ntwo", "edited whole, and back")
+
+    // A table copied with a picture of itself goes back with its words, and is called by them; a plain picture is a file as before.
+    let table = put(Snapshot(items: [[Rep(type: str, data: Data("a\tb\n1\t2".utf8)), Rep(type: html, data: Data("<table></table>".utf8)), Rep(type: png, data: testImage("T", (1, 1, 1)))]], source: "com.microsoft.Excel"))
+    Copia.write([(s.entry(table)!, s.reps(table))], store: s, to: pb)
+    check(pb.string(forType: .string) == "a\tb\n1\t2" && pb.data(forType: .html) != nil && pb.data(forType: .png) != nil && pb.string(forType: .fileURL) == nil, "a table keeps its text and HTML beside its picture")
+    check(shownTitle(s.entries().first { $0.id == table }!) == "a b 1 2", "and its row shows the words")
+    Copia.write([(s.entry(other)!, s.reps(other))], store: s, to: pb)
+    check(pb.string(forType: .fileURL) != nil && shownTitle(s.entry(other)!) == L("Image"), "a picture alone is a file, as before")
+    Copia.cleanPasteFolder(s, all: true, held: Copia.filesOnClipboard(pb))
+    check(Copia.filesOnClipboard(pb).count == 1 && fm.fileExists(atPath: Copia.filesOnClipboard(pb)[0].path), "a launch leaves the file the clipboard names")
+
+    // Marked by 1Password's older marker; a file's name never hides the file; the menu for Open With writes nothing.
+    let was = files("paste").count
+    let menu = makeOpenWithMenu([s.entry(nul)!], store: s, target: NSObject(), action: #selector(NSObject.description))
+    check(!menu.items.isEmpty && files("paste").count == was, "Open With lists apps without writing the text to a file")
+    check(fileName("..hidden/a:b", 40) == "hidden-a-b" && fileName("...", 40).isEmpty, "a title as a file name")
+    check(!isColor("#１２３") && isColor("#123"), "full-width digits are no colour")
+
+    // Links: a style sheet over several lines, and a page of markup that must not hold the copies behind it.
+    let sole = "<style>\na { b: c }\n</style><a href=\"https://example.com/x\">Words</a>"
+    check(soleLink(sole)?.0 == "https://example.com/x", "a link behind a style sheet of several lines")
+    let t0 = Date()
+    let heavy = Rep(type: html, data: Data(String(repeating: "<a ", count: 300_000).utf8))
+    _ = linkInfo([Rep(type: str, data: Data("word".utf8)), heavy], plain: "word")
+    check(Date().timeIntervalSince(t0) < 1, "a megabyte of open tags takes no time")
+
+    // Picked, then searched away: Return takes what is in sight, never a row nobody sees.
+    let pc = PanelController(store: s, monitor: nil, onScreen: false)
+    pc.pasteboard = pb
+    let apple = put(textSnap("apple pie")), pear = put(textSnap("pear tree"))
+    pc.reload()
+    pc.sel.click(apple); pc.selectionChanged()
+    pc.view.field.stringValue = "pear"; pc.filter()
+    pc.pasteSelection(plain: false)
+    check(pb.string(forType: .string) == "pear tree", "a pick the search hides is not pasted (\(pb.string(forType: .string) ?? "-"))")
+    pc.sel.clear(); pc.sel.click(apple); pc.sel.toggle(pear); pc.filter()
+    pc.copySelection()
+    check(pb.string(forType: .string) == "apple pie\npear tree", "picks gathered over two searches stay together")
+
+    // The queue: a copy not read yet is not written over; a deleted item is passed over; the same picture is made once.
+    let q = PasteQueue(store: s, pasteboard: pb), m = Monitor(pb)
+    var hold = false
+    q.monitor = m; q.cmdDown = { false }; q.sinceKey = { 100 }; q.sinceFlags = { 100 }; q.sinceClick = { 100 }
+    m.settled = { q.clipboardRead() }
+    m.onCopy = { _ in hold = true }
+    m.poll(); _ = wait(0.3) { !m.unread }
+    q.open()
+    pb.clearContents(); pb.setString("copied a moment ago", forType: .string)   // the monitor has not polled
+    q.add([apple])
+    check(pb.string(forType: .string) == "copied a moment ago", "the queue waits for a copy nobody has read")
+    m.poll()
+    _ = wait(1) { hold && !m.unread }
+    _ = wait(0.1) { false }
+    check(hold && pb.pasteboardItems?.first?.types.contains(.own) == true, "read, and then its own item takes the clipboard")
+    q.add([pear, other]); s.removed = { q.removed($0) }
+    s.delete([apple])
+    check(q.nextID == pear, "deleted while it waits: the next one is up")
+    s.delete([pear]); s.erase([pear])
+    check(q.nextID == other, "erased: passed over, the queue does not stand still")
+    let made = files("paste").count
+    for _ in 0..<3 { _ = pb.string(forType: .fileURL); _ = wait(0.35) { false } }
+    check(q.pastes == 0 && files("paste").count == made, "read again and again: no new files each time (\(files("paste").count - made))")
+    q.close()
+    pb.releaseGlobally()
+}
+
 // MARK: unit
 
 func unit() {
@@ -636,7 +737,7 @@ func unit() {
         var (pe, pit) = prepare(textSnap("s3cret pass"), dir: d)!; pe.concealed = false; pe.digest = "other"
         check(fs.add(pe, pit) == pw && fs.entry(pw)!.concealed, "a password copied again unmarked stays concealed")
         // The id of an erased newest entry is not given to the next copy.
-        let gone = put("gone"); fs.erase([gone]); check(put("next") > gone, "an erased id is not used again")
+        let gone = put("gone"); fs.erase([gone]); check(fs.entry(gone) != nil, "only what is in Recently Deleted is erased"); fs.delete([gone]); fs.erase([gone]); check(put("next") > gone, "an erased id is not used again")
         // Two links under the same words are two things, and the bare words a third; kept ones get the new key.
         func link(_ u: String) -> Int64 {
             var (e, it) = prepare(textSnap("Read more"), dir: d)!
@@ -677,6 +778,7 @@ func unit() {
         Copia.cleanPasteFolder(st2, all: true, now: Date(timeIntervalSinceNow: 31 * day)); check(!FileManager.default.fileExists(atPath: work.path), "and goes after 30 days")
         try? FileManager.default.removeItem(at: d)
     }
+    nightTests()
     // Typed on the wrong layout (layouts.swift): read on the others only when nothing holds what was typed.
     let wrong = ss.find("cfvjk`n", readings: { $0 == "cfvjk`n" ? ["самолёт"] : [] })
     check(wrong.query == "самолёт" && wrong.hits.count == 5000, "a search on the wrong layout finds (\(wrong.hits.count))")
@@ -1816,7 +1918,7 @@ func linkTests() {
     let again = st.entries().first { $0.id == newId }
     check(oldId == newId && again?.kind == .link && again?.address == "https://music.youtube.com",
           "a bare host kept as text, copied again: the same entry, now a link (\(String(describing: again?.kind)))")
-    st.erase([newId])
+    st.delete([newId]); st.erase([newId])
     for s in ["geragaraza.com", "github.com/foo", "ru.wikipedia.org/wiki/Москва", "www.apple.com"] {
         check(linkInfo([Rep(type: str, data: Data(s.utf8))], plain: s)?.url.hasPrefix("https://") == true, "bare address \(s): a link")
     }
@@ -1847,7 +1949,7 @@ func linkTests() {
     for f in files { try? FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: f.path) }
     st.purge()
     check(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }, "purge keeps a live link's pictures")
-    st.erase([bar.id])
+    st.delete([bar.id]); st.erase([bar.id])
     st.purge()
     check(files.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) }, "purge removes an erased link's pictures")
 

@@ -62,11 +62,13 @@ func showInBrowser(_ picked: [Entry], store: Store) {
     }
 }
 
-/// The copied files, selected in Finder (those still there).
-func showInFinder(_ picked: [Entry], store: Store) {
+/// The copied files, selected in Finder (those still there); false when there are none.
+@discardableResult
+func showInFinder(_ picked: [Entry], store: Store) -> Bool {
     let urls = picked.filter { $0.kind == .files }.flatMap { entryFiles($0, store: store) }
         .filter { FileManager.default.fileExists(atPath: $0.path) }
     if !urls.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(urls) }
+    return !urls.isEmpty
 }
 
 extension PanelController: NSMenuDelegate {
@@ -101,17 +103,24 @@ extension PanelController: NSMenuDelegate {
     @objc func menuPastePlain() { pasteSelection(plain: true) }
     @objc func menuCopy() { copySelection() }
     @objc func menuOpenInBrowser() { openInBrowser(sel.order.compactMap(entry)); hide() }
-    @objc func menuShowInFinder() { showInFinder(sel.order.compactMap(entry), store: store); hide() }
+    @objc func menuShowInFinder() {
+        let picked = entries(sel.order)
+        // ⌘R on a text, or on a file that is gone: the panel went and nothing came.
+        if showInFinder(picked, store: store) { hide() } else if picked.contains(where: { $0.kind == .files }) { note(L("The file is not there any more")) }
+    }
     @objc func menuShowInBrowser() { showInBrowser(sel.order.compactMap(entry), store: store); hide() }
     /// ⌘R: where the picks are or came from, files in Finder, texts and pictures from a page in the browser.
     func showOrigin() {
         let picked = sel.order.compactMap(entry)
-        if !picked.isEmpty && picked.allSatisfy({ $0.page != nil }) { menuShowInBrowser() } else { menuShowInFinder() }
+        if !picked.isEmpty && picked.allSatisfy({ $0.page != nil }) { menuShowInBrowser() }
+        else if !picked.isEmpty && picked.allSatisfy({ $0.kind == .link }) { menuOpenInBrowser() }
+        else { menuShowInFinder() }
     }
 
     /// Every picked text as plain text, joined by a new line (files give their names, pictures their text); it joins the paste
     /// queue as plain text, as any copy joins it.
     @objc func menuCopyPlain() {
+        preview.save()
         let picked = sel.order
         let es = picked.compactMap(entry)
         let t = Copia.plainText(es, store: store)
@@ -134,37 +143,56 @@ extension PanelController: NSMenuDelegate {
     @objc func menuDelete() { deleteSelection() }
 
     /// The apps that open the item (the system's default first), as Finder's Open With lists them.
-    func openWithMenu(_ picked: [Entry]) -> NSMenu {
-        let m = NSMenu()
-        guard picked.count == 1, let e = picked.first else { return m }
-        let urls = fileURLs(e, forOpening: true)
-        guard let u = urls.first else { return m }
-        let def = NSWorkspace.shared.urlForApplication(toOpen: u)
-        var apps = NSWorkspace.shared.urlsForApplications(toOpen: u)
-        if let def { apps.removeAll { $0 == def }; apps.insert(def, at: 0) }
-        for a in apps.prefix(12) {
-            let it = NSMenuItem(title: FileManager.default.displayName(atPath: a.path).replacingOccurrences(of: ".app", with: ""),
-                                action: #selector(openWith(_:)), keyEquivalent: "")
-            it.target = self
-            it.representedObject = (a, urls)
-            let icon = NSWorkspace.shared.icon(forFile: a.path)
-            icon.size = NSSize(width: 16, height: 16)
-            it.image = icon   // Finder's Open With shows the apps' icons
-            // macOS 27 hides menu images unless the item asks (seen on 27.2 in the agents' session, 2026-11-14)
-            if #available(macOS 27.0, *) { it.preferredImageVisibility = .visible }
-            m.addItem(it)
-            if a == def && apps.count > 1 { m.addItem(.separator()) }
-        }
-        return m
-    }
+    func openWithMenu(_ picked: [Entry]) -> NSMenu { makeOpenWithMenu(picked, store: store, target: self, action: #selector(openWith(_:))) }
 
     @objc func openWith(_ it: NSMenuItem) {
-        guard let (app, urls) = it.representedObject as? (URL, [URL]) else { return }
+        guard let (app, e) = it.representedObject as? (URL, Entry) else { return }
+        preview.save()
         hide()
-        NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        openEntry(e, with: app, store: store)
     }
+}
 
-    func fileURLs(_ e: Entry, forOpening: Bool = false) -> [URL] { entryFiles(e, store: store, forOpening: forOpening) }
+/// Open With's submenu, one for the panel and the big window. The apps are asked for by the kind of file: the menu used to
+/// write the item into a file just to ask, a password's text too, whether or not an app was then chosen.
+func makeOpenWithMenu(_ picked: [Entry], store: Store, target: AnyObject, action: Selector) -> NSMenu {
+    let m = NSMenu()
+    guard picked.count == 1, let e = picked.first else { return m }
+    let ws = NSWorkspace.shared, def: URL?
+    var apps: [URL]
+    if e.kind == .files {
+        guard let u = entryFiles(e, store: store).first else { return m }
+        def = ws.urlForApplication(toOpen: u); apps = ws.urlsForApplications(toOpen: u)
+    } else {
+        let rtf = store.reps(e.id).first?.contains { $0.type == NSPasteboard.PasteboardType.rtf.rawValue } == true
+        let t: UTType = e.kind == .image ? .png : rtf ? .rtf : .plainText
+        def = ws.urlForApplication(toOpen: t); apps = ws.urlsForApplications(toOpen: t)
+    }
+    if let def { apps.removeAll { $0 == def }; apps.insert(def, at: 0) }
+    for a in apps.prefix(12) {
+        let it = NSMenuItem(title: FileManager.default.displayName(atPath: a.path).replacingOccurrences(of: ".app", with: ""), action: action, keyEquivalent: "")
+        it.target = target
+        it.representedObject = (a, e)
+        let icon = ws.icon(forFile: a.path)
+        icon.size = NSSize(width: 16, height: 16)
+        it.image = icon   // Finder's Open With shows the apps' icons
+        // macOS 27 hides menu images unless the item asks (seen on 27.2 in the agents' session, 2026-11-14)
+        if #available(macOS 27.0, *) { it.preferredImageVisibility = .visible }
+        m.addItem(it)
+        if a == def && apps.count > 1 { m.addItem(.separator()) }
+    }
+    return m
+}
+
+func openEntry(_ e: Entry, with app: URL, store: Store) {
+    let urls = entryFiles(store.entry(e.id) ?? e, store: store, forOpening: true)
+    if !urls.isEmpty { NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) }
+}
+
+/// A title as a file's name: no path, no colon (Finder shows it as a slash), and no dot in front, which hides the file.
+func fileName(_ title: String, _ n: Int) -> String {
+    String(shortText(title, n).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        .drop { $0 == "." || $0.isWhitespace }).trimmingCharacters(in: .whitespaces)
 }
 
 /// Real files for an entry: its own files, its pictures as PNG files, or (to open a text) the text as a file;
@@ -174,9 +202,10 @@ func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false) -> [URL] {
     let reps = store.reps(e.id)
     let own = reps.compactMap { $0.first { $0.type == furl } }.compactMap { store.data($0).flatMap { String(data: $0, encoding: .utf8) }.flatMap(URL.init(string:)) }
     if !own.isEmpty { return own }
-    let folder = store.dir.appendingPathComponent("paste").appendingPathComponent(UUID().uuidString)
-    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let folder = Copia.pasteFolder(store, [e.id])
     let pics = reps.compactMap { $0.first { $0.type == png && $0.file != nil } }
+    guard !pics.isEmpty || forOpening else { return [] }
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     if !pics.isEmpty {
         return pics.enumerated().map { k, r in
             let dst = folder.appendingPathComponent((pics.count == 1 ? L("Image") : "\(L("Image")) \(k + 1)") + ".png")
@@ -184,10 +213,9 @@ func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false) -> [URL] {
             return dst
         }
     }
-    guard forOpening else { return [] }
     let rtf = reps.first?.first { $0.type == NSPasteboard.PasteboardType.rtf.rawValue }
     // A password manager's copy names no file after itself: a name is seen in Finder and stays in its recents.
-    let name = e.concealed ? "" : shortText(e.title, 40).replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
+    let name = e.concealed ? "" : fileName(e.title, 40)
     let dst = folder.appendingPathComponent((name.isEmpty ? L("Text") : name) + (rtf != nil ? ".rtf" : ".txt"))
     if let rtf, let d = store.data(rtf) { try? d.write(to: dst) } else {
         let t = e.text.isEmpty && e.hasText ? store.text(e.id) : e.text

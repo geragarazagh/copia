@@ -75,7 +75,7 @@ func pictureTests() {
     s.delete([img]); check(!s.needsPictureText(img) && !s.picturesToRead(limit: 10).contains(img), "Recently Deleted is not read")
     s.undelete([img])
     // Copied again with other pictures (the same key would merge; another content replaces): read again.
-    s.erase([img])
+    s.delete([img]); s.erase([img])
     check(s.pictureText(img) == nil, "erased: its text goes with it")
 
     // The found line: the match kept in sight, its range exact.

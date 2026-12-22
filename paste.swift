@@ -65,7 +65,7 @@ final class Paster {
         let pid = app.processIdentifier
         let go = { [weak self] in
             // Gone, or never came forward within the second: no keys (security pass 2026-11-15).
-            guard !app.isTerminated, app.isActive else { return }
+            guard !app.isTerminated, app.isActive else { self?.after(); return }
             self?.lastPid = pid
             if traceEvents { FileHandle.standardError.write(Data("paste ⌘V to \(pid) \(app.bundleIdentifier ?? "")\n".utf8)) }
             self?.post(pid)
@@ -75,7 +75,7 @@ final class Paster {
         // gets the keys back when the panel leaves. 40 ms for that hand-over.
         if app.isActive { DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: go); return }
         app.activate(options: [])
-        // Up to a second for it to come forward, then the keys either way (a slow app still gets them by pid).
+        // Up to a second for it to come forward; one that has not by then gets no keys (above).
         var waited = 0.0
         func check() {
             if app.isActive || waited >= 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: go); return }

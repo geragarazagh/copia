@@ -41,11 +41,11 @@ enum Drag {
 
     /// A link as Finder saves one: a .webloc named after the page, in the paste folder (24 h).
     static func webloc(_ e: Entry, url: URL, store: Store) -> URL? {
-        let folder = store.dir.appendingPathComponent("paste").appendingPathComponent(UUID().uuidString)
+        let folder = Copia.pasteFolder(store, [e.id])
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let name = e.concealed ? "" : shortText(shownTitle(e), 60).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-            .trimmingCharacters(in: .whitespaces)
-        let dst = folder.appendingPathComponent((name.isEmpty ? (url.host ?? L("Link")) : name) + ".webloc")
+        let name = e.concealed ? "" : fileName(shownTitle(e), 60)
+        // A concealed one says no host either: a password that reads as a host («fluffy.cat») is a link here.
+        let dst = folder.appendingPathComponent((name.isEmpty ? (e.concealed ? nil : url.host) ?? L("Link") : name) + ".webloc")
         guard let d = try? PropertyListSerialization.data(fromPropertyList: ["URL": url.absoluteString], format: .xml, options: 0),
               (try? d.write(to: dst)) != nil else { return nil }
         return dst

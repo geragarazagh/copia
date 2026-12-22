@@ -124,6 +124,9 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     // MARK: data
 
     /// Reads the history again (after a capture, a delete, an undo) and redraws in one frame.
+    /// The last copy could not be stored: said in the facts line until one is.
+    var notKept = false { didSet { if notKept != oldValue { updateFacts(); fitHeight(animated: isVisible) } } }
+
     func reload() {
         all = store.entries()
         let gone = Set(sel.order).subtracting(all.map(\.id))
@@ -239,7 +242,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// The panel's height for what it lists: the field alone with nothing to list (and no note to show), otherwise
     /// field, rows and footer, at most panelSize.height (then the list scrolls) and never taller than the screen.
     func contentHeight() -> CGFloat {
-        let note = monitor?.denied == true
+        let note = monitor?.denied == true || notKept
         if rows.isEmpty && !note { return fieldH }
         var list: CGFloat = 8   // the scroll view's bottom inset
         for r in rows.indices { list += tableView(view.table, heightOfRow: r) + view.table.intercellSpacing.height }
@@ -335,6 +338,10 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             view.setFacts(nil, note: "")
         } else if let m = monitor, m.denied {
             view.setFacts(nil, note: L("Reading the clipboard is off: Privacy & Security > Paste from Other Apps"))
+        } else if notKept {
+            view.setFacts(nil, note: L("The last copy was not kept: it could not be written to the disk"))
+        } else if let n = noteShown {
+            view.setFacts(nil, note: n)   // «Moved to Recently Deleted · ⌘Z» stays its few seconds (a late count wiped it)
         } else if !sel.isEmpty {
             let picked = entries(sel.order)
             let f = Facts(picked)
@@ -355,6 +362,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
                 c.update(selected: on, badge: n, focused: focused)
             }
         }
+        announce()
         if let id, let r = rows.firstIndex(where: { if case .entry(let i) = $0 { return shown[i].id == id }; return false }) {
             let vis = view.scroll.contentView.documentVisibleRect
             if !vis.contains(view.table.rect(ofRow: r)) { view.table.scrollRowToVisible(r) }
@@ -362,6 +370,20 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         updateFacts()
         // The file Space would show goes to the preview's warm Quick Look view now, so Space finds it drawn.
         if !preview.isOpen, window?.isVisible == true, let c = sel.cursor ?? sel.order.last { preview.prepare(entry(c)) }
+    }
+
+    /// VoiceOver: the rows draw their selection themselves, so moving and picking were silent and Return pasted something
+    /// nobody had been told. Said only while VoiceOver is on; a password manager's copy is never read aloud.
+    private var announced = ""
+    private func announce() {
+        guard NSWorkspace.shared.isVoiceOverEnabled, isVisible, let w = window else { return }
+        let c = sel.cursor.flatMap(entry)
+        let text = sel.isEmpty ? "" : (c.map { spokenTitle($0) + (sel.contains($0.id) ? "" : ", " + L("not selected")) } ?? "")
+            + (sel.count > 1 ? ", \(sel.count) " + L("selected") : "")
+        guard text != announced, !text.isEmpty else { announced = text; return }
+        announced = text
+        NSAccessibility.post(element: w, notification: .announcementRequested,
+                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 
     /// The rows' selection is drawn in the accent colour only while the list has the keys; with the caret in the
@@ -375,9 +397,24 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     // MARK: actions
 
+    /// Before the picks are used. What is being written in the preview counts: it was saved only when the preview closed,
+    /// after the old text had been pasted. And picks made before a search that shows none of them are let go: Return then
+    /// takes the first row found, not a row nobody sees, which it pasted, a password too. Picks gathered over several
+    /// searches stay together as long as one of them is in sight.
+    private func settlePicks() {
+        preview.save()
+        guard typing, !sel.isEmpty, !shown.contains(where: { sel.contains($0.id) }) else { return }
+        sel.clear()
+        selectionChanged()
+    }
+
+    /// The picks and whether as plain text, of the last Return (App: pasting off, the queue open).
+    private(set) var lastPasted: ([Int64], Bool)?
+
     /// ⌘C or a double click: the whole selection in one write, then the panel goes; the person pastes.
     func copySelection() {
-        let picked = sel.order.compactMap(entry)
+        settlePicks()
+        let picked = entries(sel.order)
         guard !picked.isEmpty else { return }
         let r = Copia.write(picked.map { ($0, store.reps($0.id)) }, store: store, to: pasteboard)
         monitor?.ownCount = r.count
@@ -392,6 +429,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// queue, whose next item comes back on the clipboard after it (PasteQueue.resume).
     func pasteSelection(plain: Bool) {
         guard !hiding else { return }   // a second Return while the panel leaves pastes nothing twice (security pass 2026-11-15)
+        settlePicks()
         if sel.isEmpty, let first = shown.first { sel.click(first.id); selectionChanged() }
         let picked = sel.order.compactMap(entry)
         guard !picked.isEmpty else { return }
@@ -403,6 +441,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             let own = Copia.write(picked.map { ($0, store.reps($0.id)) }, store: store, to: pasteboard).count; monitor?.ownCount = own
         }
         used(picked.map(\.id))
+        lastPasted = (picked.map(\.id), plain)
         let target = pasteTarget
         hide { [weak self] in self?.pasteInto(target) }
     }
@@ -476,6 +515,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// into is in front. Nil with nothing picked or no panel: the key opens or closes the queue as ever.
     func picksForQueue() -> [Int64]? {
         guard isVisible, !sel.isEmpty else { return nil }
+        settlePicks()
         let ids = entries(sel.order).map(\.id)
         guard !ids.isEmpty else { return nil }
         used(ids)
@@ -492,6 +532,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     /// ⌘⌫: no question; into Recently Deleted; the row that takes the first deleted row's place becomes the selection.
     func deleteSelection() {
+        settlePicks()
         let ids = sel.order
         guard !ids.isEmpty else { return }
         let list = shown.map(\.id)
@@ -501,6 +542,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         appUndo.setActionName(L("Delete"))
         store.delete(ids)
         animateNext = true
+        noteShown = nil
         reload()
         let left = shown.map(\.id)
         sel.clear()
@@ -729,6 +771,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         sel.clear(); pending = nil; landed = nil
         kindToken = nil; view.setToken(nil); suggestions = []
         keys = store.keys
+        monitor?.checkAllowed()
         setDigits(false)
         pickArmed = NSEvent.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
         // Where Return pastes: the app in front now. The panel never activates Copia, so it stays the front app.
@@ -926,6 +969,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             let c = t.makeView(withIdentifier: EntryCell.id, owner: nil) as? EntryCell ?? EntryCell()
             let e = shown[i]
             c.show(e, store: store, found: found.line(e, store: store))
+            c.press = { [weak self] in self?.sel.click(e.id); self?.selectionChanged(scrollTo: e.id) }
             c.shortcut = showsDigits ? visibleEntryIDs().firstIndex(of: e.id).map { keys.pick.symbol + String($0 + 1) } : nil
             let (on, n) = rowLook(i)
             c.update(selected: on, badge: n, focused: focused)

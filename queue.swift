@@ -48,6 +48,10 @@ final class PasteQueue: NSObject {
     private(set) var asks = 0, pastes = 0
 
     private var providers: [QueueItemData] = []
+    /// The next item's bytes, made ready once: a reader of every change makes the queue promise the same item again and
+    /// again, and each time used to make its picture files anew.
+    private var ready: (index: Int, items: [(data: [NSPasteboard.PasteboardType: Data], tiff: Bool, concealed: Bool)])?
+    private var owed = false   // the next item waits for a copy on the clipboard to be read first
     private var placedAt = 0.0          // ProcessInfo uptime, the clock of CGEventSource's «seconds since»
     private var placedCount = -1
     private var pasting = false
@@ -112,8 +116,21 @@ final class PasteQueue: NSObject {
             else { let own = Copia.write([(e, store.reps(ids[i]))], store: store, to: pb).count; monitor?.ownCount = own }
         }
         isOpen = false
-        ids = []; pending = []; last = nil; plainAt = []; providers = []; pasting = false
+        ids = []; pending = []; last = nil; plainAt = []; providers = []; pasting = false; ready = nil; owed = false
         onChange(.closed)
+    }
+
+    /// Deleted from the history while they waited here: not pasted. The one on the clipboard now gives way to the next.
+    func removed(_ gone: [Int64]) {
+        guard isOpen, let n = nextID, gone.contains(n) else { return }   // the others are passed over when their turn comes
+        place()
+    }
+
+    /// The clipboard is read: the item that waited for that takes its place.
+    func clipboardRead() {
+        guard owed else { return }
+        owed = false
+        if isOpen { place() }
     }
 
     /// A copy seen while the queue is open (the monitor's, or picks copied out of either of Copia's windows), in order;
@@ -140,33 +157,51 @@ final class PasteQueue: NSObject {
     /// Puts the next item on the clipboard as promised data, in one write as any of Copia's copies.
     private func place() {
         renewTimer?.invalidate(); renewTimer = nil
-        guard let i = nextIndex, let e = store.entry(ids[i]) else { return }
-        var tiffs: [TIFFProvider] = []
-        let items: [NSPasteboardItem]
-        if plainAt.contains(i) {
-            let it = NSPasteboardItem()
-            it.setString(Copia.plainText([e], store: store), forType: .string)
-            if e.concealed { it.setString("", forType: .concealed) }
-            items = [it]
-        } else {
-            items = Copia.items([(e, store.reps(ids[i]))], store: store, providers: &tiffs)
+        // A copy made a moment ago and not read yet would be written over, and be nowhere: neither on the clipboard, nor in
+        // the queue, nor in the history. The item waits for it (clipboardRead).
+        if let m = monitor, m.pb.name == pb.name, m.unread { owed = true; return }
+        owed = false
+        var next: (Int, Entry)?
+        while let i = nextIndex {
+            if let e = store.entry(ids[i]), e.deleted == nil { next = (i, e); break }
+            pending.removeFirst()   // deleted since it was copied
+            last = nil
+            onChange(.pasted(i))
+        }
+        guard let (i, e) = next else { if !ids.isEmpty { onEmptied() }; return }
+        if ready?.index != i {
+            var tiffs: [TIFFProvider] = []
+            let items: [NSPasteboardItem]
+            if plainAt.contains(i) {
+                let it = NSPasteboardItem()
+                it.setString(Copia.plainText([e], store: store), forType: .string)
+                if e.concealed { it.setString("", forType: .concealed) }
+                items = [it]
+            } else {
+                items = Copia.items([(e, store.reps(ids[i]))], store: store, providers: &tiffs)
+            }
+            ready = (i, items.map { it in
+                var data: [NSPasteboard.PasteboardType: Data] = [:], tiff = false
+                let hasPNG = it.types.contains(.png)
+                for t in it.types where t != .own && t != .source && t != .concealed {
+                    if t == .tiff && hasPNG { tiff = true; continue }   // made only when asked, as Copia.items does
+                    if let v = it.data(forType: t) { data[t] = v }
+                }
+                return (data, tiff, it.types.contains(.concealed))
+            })
         }
         var out: [NSPasteboardItem] = []
         var keep: [QueueItemData] = []
-        for it in items {
+        for it in ready?.items ?? [] {
             let d = QueueItemData(queue: self)
-            let hasPNG = it.types.contains(.png)
-            for t in it.types where t != .own && t != .source && t != .concealed {
-                if t == .tiff && hasPNG { d.tiffFromPNG = true; continue }   // made only when asked, as Copia.items does
-                if let v = it.data(forType: t) { d.data[t] = v }
-            }
+            d.data = it.data; d.tiffFromPNG = it.tiff
             let n = NSPasteboardItem()
             n.setString("1", forType: .own)
             n.setString(Bundle.main.bundleIdentifier ?? "com.geragaraza.copia", forType: .source)
             // nspasteboard.org's transient marker: clipboard tools that follow it skip the item instead of reading it,
             // which would count as a paste while ⌘ is held (security pass 2026-11-15).
             n.setString("", forType: .transient)
-            if it.types.contains(.concealed) { n.setString("", forType: .concealed) }
+            if it.concealed { n.setString("", forType: .concealed) }
             n.setDataProvider(d, forTypes: Array(d.data.keys) + (d.tiffFromPNG ? [.tiff] : []))
             out.append(n); keep.append(d)
         }

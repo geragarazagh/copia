@@ -31,6 +31,9 @@ func trialScreen() -> NSScreen? {
 nonisolated(unsafe) var trialPointer: NSPoint?
 nonisolated(unsafe) var trialDown: (Int, NSPoint)?
 
+/// The global keys macOS would not give Copia: Settings says so in red, as it says clashes. Nothing said it before.
+nonisolated(unsafe) var refusedKeys: [String] = []
+
 /// The Carbon hot key's callback is a C function: it reaches the app through this.
 nonisolated(unsafe) var hotKeyAction: (() -> Void)?
 nonisolated(unsafe) var queueKeyAction: (() -> Void)?
@@ -74,16 +77,23 @@ final class App: NSObject, NSApplicationDelegate {
             FileHandle.standardError.write(Data("No display \(trialDisplay!): not opening anything\n".utf8))
             exit(3)
         }
-        Copia.cleanPasteFolder(store, all: true)
+        Copia.cleanPasteFolder(store, all: true, held: trial ? [] : Copia.filesOnClipboard())
         store.purge()
         panel = PanelController(store: store, monitor: monitor)
         queue = PasteQueue(store: store)
         queue.monitor = monitor
+        monitor.settled = { [weak self] in self?.queue.clipboardRead() }
+        store.removed = { [weak self] ids in self?.queue.removed(ids) }
         shelf = Shelf(queue: queue, store: store)
         panel.copied = { [weak self] ids, plain in self?.queue.add(ids, plain: plain) }
         browser = BrowserController(store: store, monitor: monitor)
         browser.copied = { [weak self] ids, plain in self?.queue.add(ids, plain: plain) }
-        paster.denied = { [weak self] in self?.explainPasting() }
+        paster.denied = { [weak self] in
+            guard let self else { return }
+            // Return only copied, and a copy joins an open queue; without that the queue stood still behind it.
+            if self.queue.isOpen, let (ids, plain) = self.panel.lastPasted { self.queue.add(ids, plain: plain) }
+            self.explainPasting()
+        }
         paster.after = { [weak self] in self?.queue.resume() }
         panel.pasteInto = { [weak self] app in self?.paster.paste(into: app) }
         // The big window's Paste: into the app that was in front before Copia's window.
@@ -127,10 +137,13 @@ final class App: NSObject, NSApplicationDelegate {
             guard let self else { return }
             let dir = store.dir
             prepQueue.async {   // images become PNG files here, off the main thread
-                guard let (e, items) = prepare(snap, dir: dir) else { return }
+                let made = prepare(snap, dir: dir)
                 DispatchQueue.main.async {
+                    // Nothing in it, or its picture could not be written; not stored (Store.add): a full disk, mostly.
+                    guard let (e, items) = made else { self.panel.notKept = snap.items.contains { !$0.isEmpty }; return }
                     let id = self.store.add(e, items)
-                    guard id != 0 else { return }   // not stored (Store.add)
+                    self.panel.notKept = id == 0
+                    guard id != 0 else { return }
                     self.queue.add([id])
                     if e.kind == .link, let saved = self.store.entry(id) { SiteIcons.shared.want(saved) }
                     PictureText.shared.want(id, kind: e.kind)
@@ -180,13 +193,16 @@ final class App: NSObject, NSApplicationDelegate {
         // Opened by a person, as a second opening does (applicationShouldHandleReopen): the big window. A login or
         // background start shows nothing.
         if openedByPerson { browser.show(.all) }
+        // «Today» over yesterday's copies, in a window left open overnight.
+        NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in self?.reloadSoon() }
         if !trial { updater?.start() }   // the daily check; never in a trial
 
         // Every hour: what the keep-history setting and Recently Deleted let go, and paste files older than a day.
         housekeeping = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
             guard let self else { return }
-            store.purge()
-            Copia.cleanPasteFolder(store, all: false)
+            // A window left open showed what the purge had taken, and copying it emptied the clipboard.
+            if store.purge() { reloadSoon() }
+            Copia.cleanPasteFolder(store, all: false, held: Copia.filesOnClipboard())
         }
     }
 
@@ -278,10 +294,11 @@ final class App: NSObject, NSApplicationDelegate {
         }, 1, &spec, nil, nil) }
         // 1: the panel; 2: the paste queue.
         let q = store.queueKey
-        RegisterEventHotKey(q.code, q.mods, EventHotKeyID(signature: OSType(0x434C_4950), id: 2), GetApplicationEventTarget(), 0, &queueHotKey)
+        let second = RegisterEventHotKey(q.code, q.mods, EventHotKeyID(signature: OSType(0x434C_4950), id: 2), GetApplicationEventTarget(), 0, &queueHotKey)
         let k = store.hotKey
-        return RegisterEventHotKey(k.code, k.mods, EventHotKeyID(signature: OSType(0x434C_4950), id: 1), GetApplicationEventTarget(), 0, &hotKey)   // 'CLIP'
-
+        let first = RegisterEventHotKey(k.code, k.mods, EventHotKeyID(signature: OSType(0x434C_4950), id: 1), GetApplicationEventTarget(), 0, &hotKey)   // 'CLIP'
+        refusedKeys = (first == noErr ? [] : [k.text]) + (second == noErr ? [] : [q.text])
+        return first
     }
 
     /// Trials in the agents' own login session (cs): mouse events posted to a process from outside are not routed to
@@ -352,7 +369,14 @@ final class App: NSObject, NSApplicationDelegate {
 
     private func answerCLI() {
         let fm = FileManager.default
-        for f in (try? fm.contentsOfDirectory(atPath: store.dir.path)) ?? [] where f.hasPrefix("cli-request.") {
+        let files = (try? fm.contentsOfDirectory(atPath: store.dir.path)) ?? []
+        // Replies whose command gave up waiting.
+        for f in files where f.hasPrefix("cli-reply.") {
+            let u = store.dir.appendingPathComponent(f)
+            let made = (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if Date().timeIntervalSince(made) > 60 { try? fm.removeItem(at: u) }
+        }
+        for f in files where f.hasPrefix("cli-request.") {
             let u = store.dir.appendingPathComponent(f)
             // A request older than the CLI's wait was left by a CLI that died: dropped, never run late (a stale «quit»
             // would end the next launch).
@@ -374,7 +398,13 @@ final class App: NSObject, NSApplicationDelegate {
             panel.reload()
             if browser.isVisible { browser.reload() }
             return "ok"
-        case "show": browser.window?.isVisible == true ? browser.window?.orderOut(nil) : (); panel.show(); return "ok"
+        case "copied":   // copia-cli copy wrote the clipboard: as a copy made in a window
+            let plain = a.contains("--plain"), ids = a.dropFirst().compactMap { Int64($0) }
+            queue.add(ids, plain: plain)
+            panel.reload()
+            if browser.isVisible { browser.reload() }
+            return "ok"
+        case "show": panel.show(); return "ok"
         case "hide": panel.hide(); return "ok"
         case "window":
             panel.hide(); browser.show(a.count > 1 ? Pane(rawValue: a[1]) : .all)
@@ -401,22 +431,38 @@ final class App: NSObject, NSApplicationDelegate {
             }
             store.touch(picked.map(\.id))
             panel.reload()
-            guard paster.allowed() else { return "error: Paste into Apps is off: copied only (copia-cli allow-paste)" }
-            paster.paste(into: NSWorkspace.shared.frontmostApplication)
+            if browser.isVisible { browser.reload() }
+            guard pastingAllowed() else {
+                queue.add(picked.map(\.id), plain: plain)
+                return "error: Paste into Apps is off: copied only (copia-cli allow-paste)"
+            }
+            guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != getpid() else {
+                queue.add(picked.map(\.id), plain: plain)
+                return "error: Copia itself is in front: copied only"
+            }
+            paster.paste(into: front)
             return "ok"
         case "allow-paste":
-            if paster.allowed() { return "on" }
+            if pastingAllowed() { return "on" }
             // After the reply: the first time it is a modal alert, and run here it kept the CLI waiting past its 5 s.
             DispatchQueue.main.async { self.explainPasting(again: true) }
             return "asked"
         case "state":
-            return "pasteIntoApps=\(paster.allowed() ? "on" : "off")\nqueue=\(queue.isOpen ? "open" : "closed")\nqueueItems=\(queue.isOpen ? queue.left : 0)"
+            return "pasteIntoApps=\(pastingAllowed() ? "on" : "off")\nqueue=\(queue.isOpen ? "open" : "closed")\nqueueItems=\(queue.isOpen ? queue.left : 0)"
         case "update": updater?.check(); return "ok"
         case "quit":
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { NSApp.terminate(nil) }
             return "ok"
         default: return "error: unknown request"
         }
+    }
+
+    /// Whether pasting is allowed, a fresh copy of Copia asked too: allowed while Copia runs, this process never learns of
+    /// it, and copia-cli went on saying that pasting was off (paste.swift, «Grant without relaunch»). 70 ms, on request only.
+    private func pastingAllowed() -> Bool {
+        if paster.allowed() { return true }
+        if paster.fresh() { Paster.allowedFresh = true; return true }
+        return false
     }
 
     func unregisterHotKey() {

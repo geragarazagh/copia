@@ -51,9 +51,17 @@ private func cleanOneLine(_ s: String, limit: Int = 120) -> String {
         .replacingOccurrences(of: "\n", with: " ")
         .replacingOccurrences(of: "\r", with: " ")
         .replacingOccurrences(of: "\t", with: " ")
+        .filter { !($0.unicodeScalars.first?.properties.generalCategory == .control) }   // a terminal would obey them
         .trimmingCharacters(in: .whitespaces)
     if flat.count <= limit { return flat }
     return String(flat.prefix(limit - 1)) + "…"
+}
+
+/// A whole text for stdout: as it is into a pipe or a file; on a terminal without the control characters it would obey (a
+/// text copied from anywhere could move the cursor over what was printed, or write the clipboard).
+private func shownText(_ s: String) -> String {
+    guard isatty(STDOUT_FILENO) != 0 else { return s }
+    return String(String.UnicodeScalarView(s.unicodeScalars.filter { $0 == "\n" || $0 == "\t" || $0.properties.generalCategory != .control }))
 }
 
 private func cliRunning() -> Bool {
@@ -151,7 +159,7 @@ func parseKey(_ raw: String) -> HotKey? {
     ]
     let code: Int
     if last.count == 1, let ch = last.first, let i = letters.firstIndex(of: ch) { code = letterCodes[letters.distance(from: letters.startIndex, to: i)] }
-    else if last.count == 1, let d = last.first?.wholeNumberValue { code = digitCodesAll[d] }
+    else if last.count == 1, let d = last.first?.wholeNumberValue, last.first!.isASCII { code = digitCodesAll[d] }
     else if let c = named[last] { code = c }
     else { return nil }
     return HotKey(code: UInt32(code), mods: mods)
@@ -278,7 +286,8 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
          "start", "stop", "update":
         break
     default:
-        if named || (cmd.hasPrefix("--") && !guiFlags.contains(cmd)) { cliFail(usage) }
+        // macOS passes the app only flags: a word is a mistyped command, also through the app's full path.
+        if named || !cmd.hasPrefix("-") || (cmd.hasPrefix("--") && !guiFlags.contains(cmd)) { cliFail(usage) }
         return false
     }
 
@@ -377,7 +386,11 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         let names = ["off", "on", "requiresApproval", "notFound"]
         if let v = tail.first {
             guard v == "on" || v == "off" else { cliFail(misuse) }
-            do { if v == "on" { try loginItem.register() } else { try loginItem.unregister() } }
+            // Already so: nothing to do, and unregistering what is not there is an error to macOS.
+            do {
+                if v == "on" { if loginItem.status != .enabled { try loginItem.register() } }
+                else if loginItem.status == .enabled || loginItem.status == .requiresApproval { try loginItem.unregister() }
+            }
             catch { cliFail("Open at Login: \(error.localizedDescription)") }
             if v == "on" && loginItem.status == .requiresApproval {
                 cliFail("Open at Login waits for approval in System Settings › General › Login Items.")
@@ -481,11 +494,8 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         }
         // The window asks before Clear Clipboard History and before Delete Immediately.
         if (cmd == "erase" || (cmd == "delete" && all)) && !yes { cliFail("Add --yes: \(cmd == "erase" ? "this can’t be undone" : "everything copied moves to Recently Deleted").") }
-        switch cmd {
-        case "delete": s.delete(target)
-        case "restore": s.undelete(target)
-        default: s.erase(target)
-        }
+        let ok = cmd == "delete" ? s.delete(target) : cmd == "restore" ? s.undelete(target) : s.erase(target)
+        guard ok else { cliFail("Nothing was changed: the history could not be written.") }
         appReload(dataDir)
         let verb = cmd == "delete" ? "Moved to Recently Deleted" : cmd == "restore" ? "Put back" : "Deleted immediately"
         print("\(verb): \(target.count) \(target.count == 1 ? "entry" : "entries")."); exit(0)
@@ -496,7 +506,7 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         guard let e = s.entry(id) else { cliFail("No entry with id \(id).") }
         guard e.kind == .text else { cliFail("Entry \(id) is not a text (only texts are edited in place).") }
         if e.concealed { cliFail("Entry \(id) is concealed.") }
-        s.edit(id, plain: tail[1], rtf: nil)
+        guard s.edit(id, plain: tail[1], rtf: nil) else { cliFail("Nothing was changed: the history could not be written.") }
         appReload(dataDir)
         print("Edited \(id)."); exit(0)
 
@@ -505,7 +515,7 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         let s = openCliStore(dataDir)
         guard s.entry(id) != nil else { cliFail("No entry with id \(id).") }
         guard s.hasOriginal(id) else { cliFail("Entry \(id) was never edited.") }
-        s.revert(id)
+        guard s.revert(id) else { cliFail("Nothing was changed: the history could not be written.") }
         appReload(dataDir)
         print("Reverted \(id)."); exit(0)
 
@@ -591,9 +601,12 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         exit(0)
 
     case "search":
-        guard let query = tail.first, !query.hasPrefix("--") else { cliFail(misuse) }
+        // «--» first: what follows is the text, dashes and all.
+        let start = tail.first == "--" ? 1 : 0
+        guard start < tail.count, start == 1 || !tail[0].hasPrefix("--") else { cliFail(misuse) }
+        let query = tail[start]
         var limit = 20, includeConcealed = false, json = false
-        var i = 1
+        var i = start + 1
         while i < tail.count {
             switch tail[i] {
             case "--json": json = true; i += 1
@@ -648,7 +661,7 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         if e.kind == .image, let thumb = e.thumb {
             print(dataDir.appendingPathComponent(thumb).path)
         } else {
-            print(e.text.isEmpty ? e.title : e.text)
+            print(shownText(e.text.isEmpty ? e.title : e.text))
         }
         exit(0)
 
@@ -677,8 +690,11 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
             Copia.writePlain(text, concealed: sel.contains { $0.0.concealed })
         } else {
             Copia.write(sel, store: s)
+            TIFFProvider.keepPromises()
         }
         s.touch(ids)
+        // As a copy made in a window: the lists show it on top, and an open queue takes it.
+        if cliRunning() { _ = askApp(["copied"] + ids.map(String.init) + (plain ? ["--plain"] : []), dir: dataDir) }
         print("Copied \(ids.count) \(ids.count == 1 ? "entry" : "entries").")
         exit(0)
 

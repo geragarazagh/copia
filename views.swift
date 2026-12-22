@@ -657,6 +657,7 @@ final class ListView: NSObject, ItemsView, NSTableViewDataSource, NSTableViewDel
     func updateBadges() {
         guard let o = owner else { return }
         table.enumerateAvailableRowViews { rv, row in
+            guard o.shown.indices.contains(row) else { return }   // a row drawn before a reload shortened the list
             let n = gridBadge(o.order.count > 1 ? o.order.firstIndex(of: o.shown[row].id).map { $0 + 1 } : nil)
             (rv.view(atColumn: 0) as? NameCell)?.badge.number = n
             (rv.view(atColumn: 0) as? NameCell)?.badge.isHidden = n == nil
@@ -796,6 +797,7 @@ final class GalleryView: NSObject, ItemsView, NSCollectionViewDataSource, NSColl
     private var syncing = false
     private var stageView: NSView?
     private var stageID: Int64?
+    private var stageDigest: String?
     static let stripH: CGFloat = 96
 
     var root: NSView { box }
@@ -842,8 +844,9 @@ final class GalleryView: NSObject, ItemsView, NSCollectionViewDataSource, NSColl
     func showStage() {
         guard let o = owner else { return }
         let e = o.order.last.flatMap(o.entry) ?? o.shown.first
-        guard e?.id != stageID || stageView == nil else { return }
-        stageID = e?.id
+        guard e?.id != stageID || e?.digest != stageDigest || stageView == nil else { return }
+        stageID = e?.id; stageDigest = e?.digest
+        (stageView as? QLPreviewView)?.close()   // Apple: a view not closed is never let go
         stageView?.removeFromSuperview()
         stageView = nil
         guard let e else { return }
@@ -908,7 +911,7 @@ final class GalleryView: NSObject, ItemsView, NSCollectionViewDataSource, NSColl
     func updateBadges() {
         guard let o = owner else { return }
         for case let it as StripItem in strip.visibleItems() {
-            if let p = strip.indexPath(for: it) {
+            if let p = strip.indexPath(for: it), o.shown.indices.contains(p.item) {
                 let n = gridBadge(o.order.count > 1 ? o.order.firstIndex(of: o.shown[p.item].id).map { $0 + 1 } : nil)
                 it.badgeV.number = n; it.badgeV.isHidden = n == nil
             }

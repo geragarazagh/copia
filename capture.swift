@@ -27,6 +27,15 @@ final class Monitor {
     private let queue = DispatchQueue(label: "com.geragaraza.copia.read", qos: .userInitiated)
     private var reading = false
     private var waiting: (Int, Date, String?)?
+    private var emptyCount = -1   // an empty read of this count is still being tried again
+    /// A copy on the clipboard that is not in hand yet: not polled, being read, or cleared by an app that has still to
+    /// write. Whoever writes over the clipboard now (the paste queue) loses it for good.
+    var unread: Bool {
+        let c = pb.changeCount
+        return reading || waiting != nil || emptyCount == c || (c != lastCount && c != ownCount)
+    }
+    /// Nothing is unread any more.
+    var settled: () -> Void = {}
 
     init(_ pb: NSPasteboard = .general) {
         self.pb = pb
@@ -47,11 +56,11 @@ final class Monitor {
         let c = pb.changeCount
         guard c != lastCount else { return }
         lastCount = c
-        if c == ownCount { return }
+        if c == ownCount { if !unread { settled() }; return }
         if #available(macOS 15.4, *), pb.name == .general {
             // «Never» in Paste from Other Apps: a read would only be refused; the panel says where to change it.
             denied = pb.accessBehavior == .alwaysDeny
-            if denied { return }
+            if denied { settled(); return }
         }
         // An empty read is tried again for 3 s (ClipBook waits 30 polls of 100 ms for Chromium's late writes).
         request(c, Date().addingTimeInterval(3), frontApp())
@@ -69,19 +78,27 @@ final class Monitor {
 
     private func finished(_ r: ReadResult, _ count: Int, _ deadline: Date, _ front: String?) {
         reading = false
-        if let w = waiting { waiting = nil; request(w.0, w.1, w.2); return }   // a newer copy replaces this one
-        switch r {
-        case .copy(var s):
+        emptyCount = -1
+        // A copy read whole is kept, also when a newer one is waiting already.
+        if case .copy(var s) = r {
             if s.source == nil { s.source = front }
             onCopy?(s)
-        case .empty:
-            guard Date() < deadline else { return }
+        }
+        if let w = waiting { waiting = nil; request(w.0, w.1, w.2); return }
+        if case .empty = r, Date() < deadline {
+            emptyCount = count
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                if self.pb.changeCount == count && !self.reading { self.request(count, deadline, front) }
+                if self.pb.changeCount == count && !self.reading { self.request(count, deadline, front) } else if !self.unread { self.settled() }
             }
-        case .own, .skip, .changed:
             return
         }
+        if !unread { settled() }
+    }
+
+    /// Whether macOS refuses to let Copia read, asked again now: turned back on in System Settings it counted only from the
+    /// next copy, and the panel went on saying it was off.
+    func checkAllowed() {
+        if #available(macOS 15.4, *), pb.name == .general { denied = pb.accessBehavior == .alwaysDeny }
     }
 
     /// Every item and every type, as the copying app wrote them, except what the system makes up by itself.
@@ -94,7 +111,7 @@ final class Monitor {
             let types = it.types.map(\.rawValue)
             if types.contains(NSPasteboard.PasteboardType.own.rawValue) { return .own }
             if types.contains(where: skipMarkers.contains) { return .skip }
-            if types.contains(NSPasteboard.PasteboardType.concealed.rawValue) { concealed = true }
+            if types.contains(where: concealedMarkers.contains) { concealed = true }
             if source == nil, let s = it.string(forType: .source), !s.isEmpty { source = s }
             let hasPNG = types.contains(NSPasteboard.PasteboardType.png.rawValue)
             var reps: [Rep] = []

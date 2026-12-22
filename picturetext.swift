@@ -302,7 +302,8 @@ final class PictureText {
         // An entry with nothing to read (a Finder copy: its picture is the file's icon) is done without reading, at any
         // time: left for a quiet Mac, it kept the minute's check running on battery for good.
         guard let (digest, sources) = store.pictureSources(id), !sources.isEmpty else {
-            if let digest = store.entry(id)?.digest { store.setPictureText(id, digest: digest, text: "") }
+            // Not written (a full disk): left until the next start, or it comes up again at once, without end.
+            if let digest = store.entry(id)?.digest, !store.setPictureText(id, digest: digest, text: "") { skipped.insert(id) }
             DispatchQueue.main.async { self.next() }
             return
         }
@@ -318,7 +319,7 @@ final class PictureText {
         work.async {
             var texts: [String] = [], failed = false
             for r in sources.prefix(Self.maxPerEntry) {
-                guard let bytes = r.data ?? r.file.flatMap({ try? Data(contentsOf: dir.appendingPathComponent($0)) }) else { continue }
+                guard let bytes = r.data ?? r.file.flatMap({ try? Data(contentsOf: dir.appendingPathComponent($0)) }) else { failed = true; break }
                 guard let t = reader?.read(bytes, timeout: timeout, check: check, checkTimeout: checkTimeout) else { failed = true; break }
                 if !t.isEmpty { texts.append(t) }
             }
@@ -340,7 +341,7 @@ final class PictureText {
             if failures[id, default: 0] < 2 { fresh.append(id) } else { skipped.insert(id) }
         } else if let store {
             readCount += 1
-            store.setPictureText(id, digest: digest, text: texts.joined(separator: "\n"))
+            if !store.setPictureText(id, digest: digest, text: texts.joined(separator: "\n")) { skipped.insert(id) }
             if !texts.isEmpty { found?(id) }
         }
         next()

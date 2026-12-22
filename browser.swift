@@ -431,13 +431,15 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     }
 
     func sorted(_ l: [Entry]) -> [Entry] {
+        // Each app's name once: asked for inside the comparison it was looked up a hundred thousand times for 3 000 entries.
+        let names = sort == .app ? Dictionary(uniqueKeysWithValues: Set(l.map(\.app)).map { ($0, appName($0)) }) : [:]
         func cmp(_ a: Entry, _ b: Entry) -> ComparisonResult {
             switch sort {
             case .date: return a.copied == b.copied ? .orderedSame : (a.copied < b.copied ? .orderedAscending : .orderedDescending)
             case .name: return shownTitle(a).localizedStandardCompare(shownTitle(b))
             case .kind: return kindName(a).localizedStandardCompare(kindName(b))
             case .size: return a.bytes == b.bytes ? .orderedSame : (a.bytes < b.bytes ? .orderedAscending : .orderedDescending)
-            case .app: return appName(a.app).localizedStandardCompare(appName(b.app))
+            case .app: return (names[a.app] ?? "").localizedStandardCompare(names[b.app] ?? "")
             }
         }
         return l.sorted { a, b in
@@ -616,7 +618,8 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         guard !ids.isEmpty else { return }
         if pane == .deleted { deleteImmediately(sender); return }
         let next = nextAfter(ids)
-        store.delete(ids)
+        guard store.delete(ids) else { return }
+        order = []   // a second ⌘⌫ while they fade had the same ones again, and left an empty step for ⌘Z
         window?.undoManager?.registerUndo(withTarget: self) { $0.restore(ids) }
         window?.undoManager?.setActionName(L("Delete"))
         // The deleted items fade (150 ms, the system's ease), then the rest close up in one frame; the status bar says
@@ -625,7 +628,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         let finish = { [weak self] in
             guard let self else { return }
             for v in views { v.alphaValue = 1 }
-            self.order = next.map { [$0] } ?? []
+            if self.order.isEmpty { self.order = next.map { [$0] } ?? [] }   // else picked by a click meanwhile
             self.reload()
             self.panelReload()
             self.flashStatus(String(format: L("Moved to Recently Deleted: %@"), counted(ids.count, "object|objects")) + "  ·  ⌘Z")
@@ -843,30 +846,11 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
 
     func shareItems() -> [Any] { entryShareItems(picked, store: store) }
 
-    func openWithMenu() -> NSMenu {
-        let m = NSMenu()
-        guard picked.count == 1, let e = picked.first, let u = entryFiles(e, store: store, forOpening: true).first else { return m }
-        let def = NSWorkspace.shared.urlForApplication(toOpen: u)
-        var apps = NSWorkspace.shared.urlsForApplications(toOpen: u)
-        if let def { apps.removeAll { $0 == def }; apps.insert(def, at: 0) }
-        for a in apps.prefix(12) {
-            let it = m.addItem(withTitle: FileManager.default.displayName(atPath: a.path).replacingOccurrences(of: ".app", with: ""),
-                               action: #selector(openWith(_:)), keyEquivalent: "")
-            it.target = self
-            it.representedObject = (a, [u])
-            let icon = NSWorkspace.shared.icon(forFile: a.path)
-            icon.size = NSSize(width: 16, height: 16)
-            it.image = icon
-            // macOS 27 hides menu images unless the item asks (seen on 27.2 in the agents' session, 2026-11-14)
-            if #available(macOS 27.0, *) { it.preferredImageVisibility = .visible }
-            if a == def && apps.count > 1 { m.addItem(.separator()) }
-        }
-        return m
-    }
+    func openWithMenu() -> NSMenu { makeOpenWithMenu(picked, store: store, target: self, action: #selector(openWith(_:))) }
 
     @objc func openWith(_ it: NSMenuItem) {
-        guard let (app, urls) = it.representedObject as? (URL, [URL]) else { return }
-        NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        guard let (app, e) = it.representedObject as? (URL, Entry) else { return }
+        openEntry(e, with: app, store: store)
     }
 
     func validateMenuItem(_ it: NSMenuItem) -> Bool {
@@ -912,9 +896,10 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
 final class BrowserWindow: NSWindow, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
     weak var owner: BrowserController?
     private var previewURLs: [URL] = []
+    private var previewIDs: [Int64] = []   // whose each of them is: an entry of several files or pictures gives several
     /// One file per entry for as long as the window lives: Quick Look finds the item again by its URL to zoom out of
     /// its picture (a new temporary file on every call made it fade in instead; test machine, 2026-11-14).
-    private var files: [Int64: URL] = [:]
+    private var files: [Int64: (digest: String, urls: [URL])] = [:]   // the digest: an edited text is another file
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         // Leave frames within the screen alone so macOS tiling halves (which reach a few pt past visibleFrame) are not trimmed.
@@ -933,12 +918,13 @@ final class BrowserWindow: NSWindow, QLPreviewPanelDataSource, QLPreviewPanelDel
     /// What Quick Look shows: the picked items in pick order, each as a real file (a text as a .txt or .rtf, made in
     /// paste/, which lives 24 h); the one under the cursor first when it is picked.
     func refreshPreviewItems() {
-        guard let o = owner else { previewURLs = []; return }
-        previewURLs = o.picked.compactMap { e in
-            if let u = files[e.id], FileManager.default.fileExists(atPath: u.path) { return u }
-            let u = entryFiles(e, store: o.store, forOpening: true).first
-            files[e.id] = u
-            return u
+        previewURLs = []; previewIDs = []
+        guard let o = owner else { return }
+        for e in o.picked {
+            var urls = files[e.id].flatMap { $0.digest == e.digest && $0.urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) } ? $0.urls : nil }
+            if urls == nil { urls = entryFiles(e, store: o.store, forOpening: true); files[e.id] = (e.digest, urls!) }
+            previewURLs += urls!
+            previewIDs += urls!.map { _ in e.id }
         }
     }
 
@@ -947,8 +933,8 @@ final class BrowserWindow: NSWindow, QLPreviewPanelDataSource, QLPreviewPanelDel
 
     /// Quick Look zooms out of the item's picture and back into it (its own motion, Apple's).
     func previewPanel(_ panel: QLPreviewPanel!, sourceFrameOnScreenFor item: QLPreviewItem!) -> NSRect {
-        guard let o = owner, let u = item.previewItemURL, let i = previewURLs.firstIndex(of: u), i < o.order.count,
-              let r = o.content.items?.pictureRect(for: o.order[i]) else { return .zero }
+        guard let o = owner, let u = item.previewItemURL, let i = previewURLs.firstIndex(of: u),
+              let r = o.content.items?.pictureRect(for: previewIDs[i]) else { return .zero }
         return r
     }
 

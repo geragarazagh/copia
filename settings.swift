@@ -236,6 +236,7 @@ final class SettingsView: FlippedLayout {
             }
         }
         let clashes = keyClashes(show: o.store.hotKey, queue: o.store.queueKey, keys: k)
+            + refusedKeys.map { String(format: L("%@ can’t be used: macOS did not give it to Copia"), $0) }
         warning.stringValue = clashes.joined(separator: "\n")
         warning.isHidden = clashes.isEmpty
         place()
@@ -382,6 +383,7 @@ final class ShortcutButton: NSButton {
     var key = HotKey.standard { didSet { show() } }
     var onChange: ((HotKey) -> Void)?
     private var monitor: Any?
+    private static weak var waiting: ShortcutButton?
     let local: Bool
 
     init(local: Bool = false) {
@@ -397,6 +399,8 @@ final class ShortcutButton: NSButton {
     private func show() { title = monitor == nil ? key.text : L("Press Keys"); sizeToFit(); frame.size.width = max(frame.width, 72) }
 
     @objc private func begin() {
+        ShortcutButton.waiting?.end()   // one waits at a time: with two, one press set both
+        ShortcutButton.waiting = self
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             guard let self else { return e }

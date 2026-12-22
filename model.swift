@@ -84,6 +84,9 @@ let skipMarkers: Set<String> = [
     "de.petermaurer.TransientPasteboardType", "com.typeit4me.clipping", "Pasteboard generator type",
 ]
 
+/// What a password manager marks its copies with: the convention's marker, and 1Password's own from before it.
+let concealedMarkers: Set<String> = [NSPasteboard.PasteboardType.concealed.rawValue, "com.agilebits.onepassword"]
+
 /// Types the system makes up by itself from the real ones (legacy aliases such as NSFilenamesPboardType, «Apple URL
 /// pasteboard type», CorePasteboardFlavorType, dyn.*): storing them repeats the real type, and writing them back is
 /// the system's job.
@@ -114,7 +117,7 @@ func prepare(_ s: Snapshot, dir: URL, at date: Date = Date()) -> (Entry, [[Rep]]
             // younger than ten minutes, cannot take it before this copy's row names it (as icons.swift does).
             if FileManager.default.fileExists(atPath: url.path) {
                 try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
-            } else { try? png.write(to: url, options: .atomic) }
+            } else if !writeFile(png, to: url) { return nil }   // a full disk: no entry rather than one that pastes nothing
             out.append(Rep(type: NSPasteboard.PasteboardType.png.rawValue, file: name))
             if firstImage == nil, let src = CGImageSourceCreateWithData(png as CFData, nil),
                let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
@@ -141,7 +144,7 @@ func prepare(_ s: Snapshot, dir: URL, at date: Date = Date()) -> (Entry, [[Rep]]
             let url = dir.appendingPathComponent(name)
             if FileManager.default.fileExists(atPath: url.path) {   // touched, as a picture above
                 try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
-            } else { try? d.write(to: url, options: .atomic) }
+            } else if !writeFile(d, to: url) { return nil }
             items[i][j] = Rep(type: items[i][j].type, file: name)
         }
     } }
@@ -164,13 +167,16 @@ func prepare(_ s: Snapshot, dir: URL, at date: Date = Date()) -> (Entry, [[Rep]]
         e.count = files.count
         e.text = files.map(\.lastPathComponent).joined(separator: "\n")
         e.title = files.count == 1 ? files[0].lastPathComponent : counted(files.count, "object|objects")
-        let sizes = files.map(fileSize)
+        let end = DispatchTime.now() + 0.3   // for all of them: a hundred big folders took half a minute, and every copy after waited
+        let sizes = files.map { fileSize($0, until: end) }
         e.bytes = sizes.contains(nil) ? 0 : sizes.reduce(0) { $0 + ($1 ?? 0) }   // 0: no size shown
         e.thumb = files[0].path
     } else if images > 0 {
         e.kind = .image
-        e.title = images == 1 ? L("Image") : counted(images, "object|objects")
         e.text = strs.joined(separator: "\n")
+        // A table or a note copied with a picture of itself is known by its words.
+        let words = headline(pictureWords(own: e.text, read: nil))
+        e.title = !words.isEmpty ? words : images == 1 ? L("Image") : counted(images, "object|objects")
         e.bytes = imageBytes
         e.width = images == 1 ? w : 0; e.height = images == 1 ? h : 0
         e.thumb = firstImage
@@ -203,6 +209,13 @@ func prepare(_ s: Snapshot, dir: URL, at date: Date = Date()) -> (Entry, [[Rep]]
     if let u = e.url, let k = e.key { e.key = linkKey(k, u) }
     e.chars = e.text.count
     return (e, items)
+}
+
+/// Writes a file of the history; its folder is made again when somebody deleted it.
+func writeFile(_ d: Data, to url: URL) -> Bool {
+    if (try? d.write(to: url, options: .atomic)) != nil { return true }
+    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    return (try? d.write(to: url, options: .atomic)) != nil
 }
 
 /// What a person would call the same copy, so copying it again moves it to the top (Maccy does the same with its
@@ -273,7 +286,7 @@ func pictureWords(own: String, read: String?) -> String {
 
 func isColor(_ s: String) -> Bool {
     guard s.hasPrefix("#"), s.count == 7 || s.count == 4 else { return false }
-    return s.dropFirst().allSatisfy(\.isHexDigit)
+    return s.dropFirst().allSatisfy { $0.isASCII && $0.isHexDigit }   // full-width digits are hex digits to Swift, and no colour
 }
 
 func rgb(_ hex: String) -> (Int, Int, Int)? {
@@ -296,13 +309,12 @@ func pngData(_ d: Data) -> Data? {
 
 /// Nil for a folder too big to count in a moment: a home folder copied in Finder kept its entry out of the history for
 /// as long as the walk over all of it took.
-func fileSize(_ u: URL) -> Int? {
+func fileSize(_ u: URL, until end: DispatchTime = .now() + 0.3) -> Int? {
     guard let r = try? u.resourceValues(forKeys: [.isDirectoryKey, .totalFileAllocatedSizeKey, .fileSizeKey]) else { return 0 }
     if r.isDirectory == true {
         // A folder's size is its contents', as Finder's Get Info counts it.
         var n = 0
         let en = FileManager.default.enumerator(at: u, includingPropertiesForKeys: [.fileSizeKey], options: [], errorHandler: nil)
-        let end = DispatchTime.now() + 0.3
         while let f = en?.nextObject() as? URL {
             n += (try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             if DispatchTime.now() > end { return nil }
@@ -436,7 +448,10 @@ final class TextStats: @unchecked Sendable {   // mutable state guarded by lock
 /// (a test machine in English showed «2 objects» in a Russian panel, 2026-11-14).
 func shownTitle(_ e: Entry) -> String {
     switch e.kind {
-    case .image: return e.count == 1 ? L("Image") : counted(e.count, "object|objects")
+    case .image:
+        // The words of a table or a note copied with its picture (prepare); a long text is not in the list's entry, its title is.
+        let words = e.hasText ? headline(pictureWords(own: e.text.isEmpty ? e.title : e.text, read: nil)) : ""
+        return !words.isEmpty ? words : e.count == 1 ? L("Image") : counted(e.count, "object|objects")
     case .files where e.count > 1: return counted(e.count, "object|objects")
     case .other: return L("Data")
     default: return e.title
