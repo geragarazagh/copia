@@ -255,6 +255,27 @@ final class Store {
         return (text.union(pictures), pictures)
     }
 
+    /// The first line of an entry's text that holds the query; nil when none does. The folded text finds it, after its own
+    /// first line, which is the title (Entry.searchable): folding keeps every line break, so the breaks before the match
+    /// count the lines in the text as copied, and a long text is never folded or searched again for a row.
+    func foundTextLine(_ id: Int64, _ rawQuery: String) -> String? {
+        let q = Data(fold(rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)))
+        guard !q.isEmpty, let head = query("""
+            SELECT substr(t, 1, instr(t, ?)) FROM (SELECT substr(folded, instr(folded, x'0A') + 1) AS t FROM search_text WHERE entry = ?)
+            WHERE instr(t, ?) > 0
+            """, [q, id, q], { blob($0, 0) ?? Data() }).first else { return nil }
+        let breaks = head.reduce(0) { $0 + ($1 == 10 ? 1 : 0) }
+        let t = text(id).utf8
+        var from = t.startIndex
+        for _ in 0..<breaks {
+            guard let i = t[from...].firstIndex(of: 10) else { return nil }
+            from = t.index(after: i)
+        }
+        let line = t[from..<(t[from...].firstIndex(of: 10) ?? t.endIndex)]
+        // One line of 64 KB is data, not writing: cutting it to the match would hold the row's drawing.
+        return line.count <= 64 * 1024 ? String(line) : nil
+    }
+
     // MARK: text in pictures (picturetext.swift)
 
     /// Entries whose pictures' text holds the folded query, read for the entry's present content only.

@@ -103,6 +103,17 @@ func pictureTests() {
     check(t.attribute(.backgroundColor, at: 0, effectiveRange: &r) as? NSColor == NSColor.findHighlightColor && r == g.match,
           "the match on the system's find highlight, nothing else (\(r))")
 
+    // A text's row shows the match too: its title when the word is there, else the line below that holds it.
+    let deepE = prepare(textSnap("Protocol of Monday\n\nPresent: everybody but two, who sent their notes by mail\n\tРахунок за жовтень: 1 200\nEnd"), dir: dir, at: now)!
+    let deep = s.entry(s.add(deepE.0, deepE.1))!
+    var fl = FoundLines(); fl.reset("рахунок", ids: [])
+    let dl = fl.line(deep, store: s)
+    check(dl?.text == "Рахунок за жовтень: 1 200" && dl?.match == NSRange(location: 0, length: 7), "the line deep in a text (\(String(describing: dl)))")
+    fl.reset("monday", ids: [])
+    check(fl.line(deep, store: s)?.text == shownTitle(deep), "a match in the title: the title itself, marked")
+    fl.reset("", ids: [])
+    check(fl.line(deep, store: s) == nil, "no search: the title as ever")
+
     // Search speed with pictures' text: 5 000 texts and 1 000 screenshots of 180 words each (his 50 screenshots held
     // 176 words on average, read 2026-12-13).
     let sdir = tmpDir("picsearch")
@@ -133,7 +144,7 @@ func pictureTests() {
             for _ in 0..<5 {
                 sc.view.field.stringValue = q
                 let t0 = CFAbsoluteTimeGetCurrent(); sc.filter()
-                for e in sc.shown.prefix(12) { _ = sc.found.line(e.id, store: ss) }
+                for e in sc.shown.prefix(12) { _ = sc.found.line(e, store: ss) }
                 runs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000)
             }
             return runs.sorted()[2]

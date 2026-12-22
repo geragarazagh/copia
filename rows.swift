@@ -49,7 +49,7 @@ final class EntryCell: NSTableCellView {
     private var thumbWatch: NSObjectProtocol?
     deinit { if let thumbWatch { NotificationCenter.default.removeObserver(thumbWatch) } }
 
-    /// The line of the entry's pictures that a search found (picturetext.swift), shown in place of the title.
+    /// The line that a search found in the entry (picturetext.swift), shown in place of the title.
     private(set) var found: FoundLine?
 
     func show(_ e: Entry, store: Store, found: FoundLine? = nil) {
