@@ -346,6 +346,7 @@ final class GroupBox: NSView {
         for (i, (l, v)) in rows.enumerated() {
             l.font = .systemFont(ofSize: 13)
             addSubview(l); addSubview(v)
+            if !l.stringValue.isEmpty { (v as? NSControl)?.setAccessibilityLabel(l.stringValue) }   // VoiceOver: what the switch is for
             if i > 0 { let s = Separator(); lines.append(s); addSubview(s) }
         }
     }
