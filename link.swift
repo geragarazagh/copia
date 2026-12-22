@@ -53,7 +53,8 @@ func linkInfo(_ reps: [Rep], plain: String) -> LinkInfo? {
         return info
     }
     // A page's link comes first: its own href, not the detector's guess from its text.
-    guard let h = str(NSPasteboard.PasteboardType.html.rawValue), let (href, text) = soleLink(h), !text.isEmpty else {
+    // One link is a short fragment; the patterns below take the square of a long one's length, and hold every copy after it.
+    guard let h = str(NSPasteboard.PasteboardType.html.rawValue), h.utf8.count <= 64 * 1024, let (href, text) = soleLink(h), !text.isEmpty else {
         return bareAddress(one).map { LinkInfo(url: $0) }
     }
     // The plain text must be that link's text (WebKit, Chromium) or Telegram's «text (address)»: a copy whose
@@ -119,9 +120,9 @@ func linkMetadata(_ d: Data) -> (title: String?, icon: Data?, image: Data?)? {
 func soleLink(_ html: String) -> (String, String)? {
     var h = html
     for tag in ["head", "style", "script", "title"] {   // what a browser does not show
-        h = h.replacingOccurrences(of: "<\(tag)\\b[^>]*>.*?</\(tag)\\s*>", with: "", options: [.regularExpression, .caseInsensitive])
+        h = h.replacingOccurrences(of: "<\(tag)\\b[^>]*>[\\s\\S]*?</\(tag)\\s*>", with: "", options: [.regularExpression, .caseInsensitive])
     }
-    h = h.replacingOccurrences(of: "<!--.*?-->", with: "", options: .regularExpression)
+    h = h.replacingOccurrences(of: "<!--[\\s\\S]*?-->", with: "", options: .regularExpression)
     let anchor = try! NSRegularExpression(pattern: "<a\\b([^>]*)>(.*?)</a\\s*>", options: [.caseInsensitive, .dotMatchesLineSeparators])
     let found = anchor.matches(in: h, range: NSRange(h.startIndex..., in: h))
     guard found.count == 1, let attrs = Range(found[0].range(at: 1), in: h), let inner = Range(found[0].range(at: 2), in: h) else { return nil }
@@ -164,7 +165,9 @@ func keepPicture(_ d: Data, dir: URL) -> String? {
           let ext = UTType(t)?.preferredFilenameExtension else { return nil }
     let name = "images/" + sha(d) + "." + ext
     let url = dir.appendingPathComponent(name)
-    if !FileManager.default.fileExists(atPath: url.path) { try? d.write(to: url, options: .atomic) }
+    if FileManager.default.fileExists(atPath: url.path) {
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)   // the purge spares it, as in prepare
+    } else if !writeFile(d, to: url) { return nil }
     return name
 }
 

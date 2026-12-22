@@ -239,8 +239,15 @@ final class SiteIcons {
     /// An entry took its icon: its pictures are drawn again.
     var changed: ((Int64) -> Void)?
 
-    private var tried = Set<Int64>()                 // entries asked for in this run, whatever came of it
-    private var known: [URL: String?] = [:]           // page or site → the icon file, or nil: none found
+    private var tried: [Int64: Date] = [:]           // entries asked for, whatever came of it, and when
+    private var known: [URL: (file: String?, at: Date)] = [:]   // page or site → the icon file, or nil: none found
+    /// Nothing found is asked again after this: the Mac was offline, or the site down, and its links kept the plain icon
+    /// until Copia was started anew.
+    private static let again: TimeInterval = 3600
+    /// The apps that open web pages. Only their copy of an address says that the page was loaded: another app may write the
+    /// same metadata for a link nobody opened, and a sign-in or reset link is spent by one request.
+    private lazy var browsers: Set<String> = Set((URL(string: "https://example.com").map { NSWorkspace.shared.urlsForApplications(toOpen: $0) } ?? [])
+        .compactMap { Bundle(url: $0)?.bundleIdentifier })
     private var waiting: [URL: [Int64]] = [:]         // fetches on their way and the entries waiting for each
 
     let session: URLSession = {
@@ -264,12 +271,14 @@ final class SiteIcons {
         // A password manager's copy is never looked up: a secret that reads as a host («fluffy.cat») would otherwise go
         // out in DNS and to that site (security pass 2026-12-14).
         guard self === SiteIcons.shared, let store, e.kind == .link, !e.concealed, e.thumb == nil,
-              tried.insert(e.id).inserted else { return }
-        let loaded = store.reps(e.id).first?.contains { $0.type == NSPasteboard.PasteboardType.linkMetadata.rawValue } == true
+              tried[e.id].map({ Date().timeIntervalSince($0) > Self.again }) ?? true else { return }
+        tried[e.id] = Date()
+        let loaded = browsers.contains(e.app ?? "") && store.reps(e.id).first?.contains { $0.type == NSPasteboard.PasteboardType.linkMetadata.rawValue } == true
         guard let page = iconPage(e.address, pageLoaded: loaded) else { return }
         if let found = known[page] {
-            if let f = found { take(f, for: [e.id]) }
-            return
+            // The file goes with the last entry that names it (Store.purge): then it is fetched again.
+            if let f = found.file, FileManager.default.fileExists(atPath: store.dir.appendingPathComponent(f).path) { take(f, for: [e.id]); return }
+            if found.file == nil, Date().timeIntervalSince(found.at) < Self.again { return }
         }
         if let w = waiting[page] { waiting[page] = w + [e.id]; return }
         waiting[page] = [e.id]
@@ -282,7 +291,7 @@ final class SiteIcons {
     }
 
     private func fetched(_ page: URL, _ file: String?) {
-        known[page] = .some(file)
+        known[page] = (file, Date())
         let ids = waiting.removeValue(forKey: page) ?? []
         if let file { take(file, for: ids) }
     }
