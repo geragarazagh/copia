@@ -565,6 +565,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
                 query = ""
                 searchItem?.searchField.stringValue = ""
                 reload()
+                content.items?.scrollToSelection()   // what was found and picked, among its neighbours, as in the panel
             } else if !order.isEmpty {
                 order = []
                 content.items?.select([])
@@ -758,8 +759,10 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     }
 
     @objc func search(_ f: NSSearchField) {
+        let had = !query.isEmpty
         query = f.stringValue
         reload()
+        if had && query.isEmpty { content.items?.scrollToSelection() }   // cleared (its x, or Esc in it): the pick stays in sight
     }
 
     /// ⌘F: into the search field (a selector of its own: NSCollectionView answers Find itself and swallowed it).

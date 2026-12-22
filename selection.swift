@@ -82,3 +82,25 @@ func queueOrder(_ pending: [Int], adding added: [Int], newestFirst: Bool, number
     guard newestFirst else { return pending + added }
     return (numbered ? added : added.reversed()) + pending
 }
+
+/// What Esc does in the panel once no preview is open.
+enum EscStep: Equatable { case clear(keeping: Selection), close }
+
+/// Esc after a search keeps what was found and picked, so the list comes back with it among its neighbours: what was
+/// copied just before and after it is what one often came for. `landed` is the pick such an Esc left; the next Esc
+/// closes, so it is still two from a search to nothing, as Spotlight's. A pick made or changed since is let go first,
+/// as before. A pick the search does not show (made before it) is not what was found and goes with the search.
+func escStep(filtered: Bool, searching: Bool, picked: Selection, shown: [Int64], landed: Selection?) -> EscStep {
+    if filtered {
+        if let c = picked.cursor, picked.contains(c), shown.contains(c) { return .clear(keeping: picked) }
+        return .clear(keeping: Selection())
+    }
+    if searching { return .clear(keeping: Selection()) }
+    return picked.isEmpty || picked == landed ? .close : .clear(keeping: Selection())
+}
+
+/// Where a list `content` tall scrolls to (its top edge) so that a row stands in the middle of `sight`, or as near as the
+/// ends of the list allow.
+func scrollTop(rowMiddle y: Double, sight: Double, content: Double) -> Double {
+    max(0, min(y - sight / 2, content - sight))
+}
