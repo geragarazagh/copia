@@ -462,6 +462,7 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
             if e.bytes > 0 { parts.append(sizeText(e.bytes)) }
             if e.width > 0 { parts += ["\(e.width) × \(e.height)", "≈\u{00A0}" + counted(roundTokensUp(imageTokens(e.width, e.height)), "token|tokens")] }
         }
+        if let h = e.page.flatMap(URL.init(string:))?.host { parts.append(h) }   // the site it was copied from
         facts.stringValue = parts.joined(separator: "  ·  ")
         revert.isHidden = !(edited || store.hasOriginal(e.id))
         layoutContent()

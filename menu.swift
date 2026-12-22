@@ -1,7 +1,7 @@
 // The right-click menu of an item, one for the panel and the big window (his answer 2026-11-15 ~15:35: «one order for
 // every kind», kind-only items added in their place, never a menu reordered by kind: «нелогично»):
 //   Paste, Paste as Plain Text | Copy, Copy as Plain Text | Share…, Open With, [Open in Browser: links],
-//   [Show in Finder ⌘R: files] | Delete
+//   [Show in Finder ⌘R: files], [Show in Browser ⌘R: texts and pictures copied from a page] | Delete
 // The keys beside the items are the person's own (Settings). macOS's own words, no icons (AppKit on macOS 27 draws none
 // in such menus, Spotlight's clipboard menu has none). A right click on a row outside the selection picks that row
 // first, as in Finder; the menu then acts on the whole selection. On empty space: Open Copia Window, Clear History…,
@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 
 /// The verbs of the item menu, as the window's own selectors.
 struct ItemVerbs {
-    var paste, pastePlain, copy, copyPlain, share, openInBrowser, showInFinder, delete: Selector
+    var paste, pastePlain, copy, copyPlain, share, openInBrowser, showInFinder, showInBrowser, delete: Selector
 }
 
 /// The item menu for these picks, in the one fixed order.
@@ -40,6 +40,7 @@ func makeItemMenu(_ picked: [Entry], target: AnyObject, verbs v: ItemVerbs, keys
     m.addItem(open)
     if !picked.isEmpty && picked.allSatisfy({ $0.kind == .link }) { _ = add(L("Open in Browser"), v.openInBrowser) }
     if !picked.isEmpty && picked.allSatisfy({ $0.kind == .files }) { _ = add(L("Show in Finder"), v.showInFinder, HotKey(code: 15, mods: 256)) }   // ⌘R
+    if !picked.isEmpty && picked.allSatisfy({ $0.page != nil }) { _ = add(L("Show in Browser"), v.showInBrowser, HotKey(code: 15, mods: 256)) }   // ⌘R
     m.addItem(.separator())
     _ = add(L("Delete"), v.delete, keys.delete)
     return m
@@ -49,6 +50,15 @@ func makeItemMenu(_ picked: [Entry], target: AnyObject, verbs v: ItemVerbs, keys
 func openInBrowser(_ picked: [Entry]) {
     for e in picked where e.kind == .link {
         if let u = URL(string: e.address), u.scheme != nil { NSWorkspace.shared.open(u) }
+    }
+}
+
+/// The pages texts and pictures were copied from, in the default browser: a text's at the words copied (source.swift).
+func showInBrowser(_ picked: [Entry], store: Store) {
+    for e in picked {
+        guard let page = e.page else { continue }
+        let text = e.kind == .text ? (e.text.isEmpty && e.hasText ? store.text(e.id) : e.text) : ""
+        if let u = URL(string: pageAt(page, text: text)) ?? URL(string: page) { NSWorkspace.shared.open(u) }
     }
 }
 
@@ -62,7 +72,7 @@ func showInFinder(_ picked: [Entry], store: Store) {
 extension PanelController: NSMenuDelegate {
     static let verbs = ItemVerbs(paste: #selector(menuPaste), pastePlain: #selector(menuPastePlain), copy: #selector(menuCopy),
                                  copyPlain: #selector(menuCopyPlain), share: #selector(menuShare), openInBrowser: #selector(menuOpenInBrowser),
-                                 showInFinder: #selector(menuShowInFinder), delete: #selector(menuDelete))
+                                 showInFinder: #selector(menuShowInFinder), showInBrowser: #selector(menuShowInBrowser), delete: #selector(menuDelete))
 
     func contextMenu(row: Int) -> NSMenu? {
         guard row >= 0, row < rows.count, case .entry(let i) = rows[row] else { return emptyMenu() }
@@ -92,6 +102,12 @@ extension PanelController: NSMenuDelegate {
     @objc func menuCopy() { copySelection() }
     @objc func menuOpenInBrowser() { openInBrowser(sel.order.compactMap(entry)); hide() }
     @objc func menuShowInFinder() { showInFinder(sel.order.compactMap(entry), store: store); hide() }
+    @objc func menuShowInBrowser() { showInBrowser(sel.order.compactMap(entry), store: store); hide() }
+    /// ⌘R: where the picks are or came from, files in Finder, texts and pictures from a page in the browser.
+    func showOrigin() {
+        let picked = sel.order.compactMap(entry)
+        if !picked.isEmpty && picked.allSatisfy({ $0.page != nil }) { menuShowInBrowser() } else { menuShowInFinder() }
+    }
 
     /// Every picked text as plain text, joined by a new line (files give their names, images nothing); it joins the paste
     /// queue as plain text, as any copy joins it.

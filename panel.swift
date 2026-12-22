@@ -668,7 +668,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         case ("a", [.command]): selectAll()
         case ("z", [.command]): if appUndo.canUndo { appUndo.undo() }
         case ("v", [.command]): focusSearch(); if let ed = window?.fieldEditor(false, for: view.field) as? NSTextView { pasteText(into: ed, limit: queryLimit) }
-        case ("r", [.command]): menuShowInFinder()   // Spotlight's and Finder's Show in Finder
+        case ("r", [.command]): showOrigin()   // Spotlight's and Finder's Show in Finder; a copied page's Show in Browser
         case ("c", [.command, .option, .shift]): menuCopyPlain()   // the big window's Edit menu has the same
         default: return false   // ⌘C, ⌘⌫ and the rest are the settable keys (bindingKey)
         }
