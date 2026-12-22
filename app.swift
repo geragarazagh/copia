@@ -196,6 +196,11 @@ final class App: NSObject, NSApplicationDelegate {
         // Opened by a person, as a second opening does (applicationShouldHandleReopen): the big window. A login or
         // background start shows nothing.
         if openedByPerson { browser.show(.all) }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.shelf.deck.displaysChanged()
+            if self.panel.isVisible { self.panel.hide() }   // it opens anew where the pointer is
+        }
         // «Today» over yesterday's copies, in a window left open overnight.
         NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in self?.reloadSoon() }
         if !trial { updater?.start() }   // the daily check; never in a trial

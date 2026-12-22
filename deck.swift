@@ -74,6 +74,15 @@ final class Deck: NSObject, NSDraggingSource {
         }
     }
 
+    /// Displays changed: the one it sat on may be gone, and the open queue with it.
+    func displaysChanged() {
+        guard queue.isOpen, !cards.isEmpty else { return }
+        if screen.map({ s in !NSScreen.screens.contains { screenKey($0) == screenKey(s) } }) ?? true { screen = NSScreen.main }
+        guard let key = screen.map(screenKey), let now = NSScreen.screens.first(where: { screenKey($0) == key }) else { return }
+        screen = now
+        move(to: restPoint(on: now))
+    }
+
     /// Fades in where it sits, as the thumbnail: 0.4 s, ease-in-out.
     private func appear() {
         let mouse = NSEvent.mouseLocation
