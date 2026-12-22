@@ -247,6 +247,16 @@ func shortText(_ s: String, _ n: Int) -> String {
     return out
 }
 
+/// A copied picture as plain text. The words the copying app put beside the picture come first, since they are exact: a
+/// table copied from a spreadsheet or a note from OneNote is a picture and its own text at once. An address beside a
+/// picture (Safari's Copy Image) is where it came from, not what it says. Otherwise the text read in the picture for
+/// the search (picturetext.swift); "" when there is none, or it has not been read yet.
+func pictureWords(own: String, read: String?) -> String {
+    let t = own.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !t.isEmpty && !isWebAddress(t) { return own }
+    return read ?? ""
+}
+
 func isColor(_ s: String) -> Bool {
     guard s.hasPrefix("#"), s.count == 7 || s.count == 4 else { return false }
     return s.dropFirst().allSatisfy(\.isHexDigit)

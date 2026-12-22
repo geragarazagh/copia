@@ -562,6 +562,8 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
             flashStatus(String(format: L("Copied: %@"), counted(order.count, "object|objects")))
         case .pastePlain:
             guard pane != .deleted, !order.isEmpty else { return false }
+            // Said only when something was copied: a picture may hold no text.
+            guard Copia.hasPlainText(picked, store: store) else { flashStatus(noTextNote(picked, store: store)); return true }
             copyAsPlainText(nil)
             flashStatus(String(format: L("Copied as plain text: %@"), counted(order.count, "object|objects")))
         case .delete: moveToRecentlyDeleted(nil)
@@ -775,7 +777,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
             add(L("Delete Immediately…"), #selector(deleteImmediately(_:)), "\u{8}")
             return m
         }
-        return makeItemMenu(picked, target: self, verbs: Self.verbs, keys: store.keys, openWith: openWithMenu())
+        return makeItemMenu(picked, target: self, verbs: Self.verbs, keys: store.keys, openWith: openWithMenu(), store: store)
     }
 
     static let verbs = ItemVerbs(paste: #selector(pasteIntoApp(_:)), pastePlain: #selector(pastePlainIntoApp(_:)), copy: #selector(copy(_:)),

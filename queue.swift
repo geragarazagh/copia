@@ -106,7 +106,7 @@ final class PasteQueue: NSObject {
         renewTimer?.invalidate(); renewTimer = nil
         renewAfter = 0.05
         if pb.changeCount == placedCount, let i = nextIndex ?? last, let e = store.entry(ids[i]) {
-            if plainAt.contains(i) { let own = Copia.writePlain(Copia.plainText([e]), concealed: e.concealed, to: pb); monitor?.ownCount = own }
+            if plainAt.contains(i) { let own = Copia.writePlain(Copia.plainText([e], store: store), concealed: e.concealed, to: pb); monitor?.ownCount = own }
             else { let own = Copia.write([(e, store.reps(ids[i]))], store: store, to: pb).count; monitor?.ownCount = own }
         }
         isOpen = false
@@ -143,7 +143,7 @@ final class PasteQueue: NSObject {
         let items: [NSPasteboardItem]
         if plainAt.contains(i) {
             let it = NSPasteboardItem()
-            it.setString(Copia.plainText([e]), forType: .string)
+            it.setString(Copia.plainText([e], store: store), forType: .string)
             if e.concealed { it.setString("", forType: .concealed) }
             items = [it]
         } else {

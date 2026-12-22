@@ -397,7 +397,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         guard !picked.isEmpty else { return }
         if plain {
             let t = Copia.plainText(picked, store: store)
-            guard !t.isEmpty else { return }
+            guard !t.isEmpty else { noteNoText(picked); return }
             let own = Copia.writePlain(t, concealed: picked.contains(where: \.concealed), to: pasteboard); monitor?.ownCount = own
         } else {
             let own = Copia.write(picked.map { ($0, store.reps($0.id)) }, store: store, to: pasteboard).count; monitor?.ownCount = own
@@ -513,6 +513,9 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         }
     }
     private(set) var noteShown: String?
+
+    /// Plain text was asked for and the picks have none: said in the facts line, where a key alone did nothing before.
+    func noteNoText(_ picked: [Entry]) { note(noTextNote(picked, store: store)) }
 
     /// ⌘Z: the last deletion comes back in place, picked as it was.
     func undoDelete() -> Bool {
