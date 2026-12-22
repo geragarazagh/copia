@@ -1695,6 +1695,14 @@ func linkTests() {
     check(ids[1] == ids[4] && st.entries().count == 4, "the same link from Notes and from Safari is one entry, Safari's newer copy on top")
     let notes = prepare(specs[1].0, dir: dir)!.0
 
+    // A paragraph copied in Safari knows its page (source.swift); an edit keeps it; the link beside it has none.
+    check(para.page == "http://127.0.0.1:8765/page.html?p1" && bar.page == nil, "a paragraph's page, from Safari's web archive (\(para.page ?? "none"))")
+    st.edit(para.id, plain: "edited", rtf: nil)
+    check(st.entry(para.id)?.page == para.page, "an edited text keeps its page")
+    st.revert(para.id)
+    check(pageAt("https://a.com/x", text: "one, two") == "https://a.com/x#:~:text=one%2C%20two"
+          && pageAt("https://a.com/x#s", text: "a b\nc d") == "https://a.com/x#s:~:text=a%20b,c%20d", "the address opens at the words")
+
     // Safari's address bar: the title and both pictures from the archived LPLinkMetadata, no network.
     check(bar.kind == .link, "address bar: a link (\(bar.kind))")
     check(bar.title == "GitHub · Change is constant. GitHub keeps you ahead. · GitHub", "address bar: the page's title (\(bar.title))")

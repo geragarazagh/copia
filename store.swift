@@ -512,7 +512,9 @@ final class Store {
     /// The display fields of an entry made again from its items, through the same path a copy takes.
     private func refresh(_ id: Int64, from items: [[Rep]], app: String?) {
         let loaded = items.map { $0.map { Rep(type: $0.type, data: data($0)) } }
-        guard let (e, _) = prepare(Snapshot(items: loaded, source: app), dir: dir) else { return }
+        guard var (e, _) = prepare(Snapshot(items: loaded, source: app), dir: dir) else { return }
+        // An edited text has lost the browser's types, not the page it came from.
+        if e.kind == .text, e.url == nil { e.url = entry(id)?.page }
         run("UPDATE entries SET kind = ?, title = ?, text = ?, bytes = ?, digest = ?, url = ?, picture = ?, ckey = ?, chars = ? WHERE id = ?",
             [e.kind.rawValue, e.title, e.text, e.bytes, e.digest, e.url, e.picture, e.key, e.charCount, id])
         run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)", [id, Data(fold(e.searchable(shownTitle(e))))])

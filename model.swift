@@ -43,7 +43,8 @@ struct Entry: Equatable {
     var digest: String
     var deleted: Date?
     var concealed = false
-    var url: String?          // a link's address when it is not the text itself (a link selected on a page)
+    var url: String?          // a link's address when it is not the text itself (a link selected on a page); a text's or
+                              // picture's page, when the browser that copied it said so (source.swift)
     var picture: String?      // images/<sha>.<ext>: the page's picture a link carried (Safari's og:image)
     /// What makes two copies the same thing to a person (contentKey): the same text from Safari and from Notes, the
     /// same picture, the same files. Copied again, the entry moves to the top instead of making a twin.
@@ -55,8 +56,11 @@ struct Entry: Equatable {
     var hasText: Bool { chars > 0 || !text.isEmpty }
     /// A link's address: its own field, or the text that is the address.
     var address: String { url ?? (text.isEmpty ? title : text).trimmingCharacters(in: .whitespacesAndNewlines) }
-    /// What search looks through: the title, the text and, for a link selected on a page, its address.
-    func searchable(_ shown: String) -> String { shown + "\n" + text + (url.map { "\n" + $0 } ?? "") }
+    /// The page a text or a picture was copied from (source.swift).
+    var page: String? { kind == .text || kind == .image ? url : nil }
+    /// What search looks through: the title, the text and, for a link selected on a page, its address. Not a text's page:
+    /// its address holds words the person never read («search», «html»), and they would match everywhere.
+    func searchable(_ shown: String) -> String { shown + "\n" + text + (kind == .link ? url.map { "\n" + $0 } ?? "" : "") }
 }
 
 // MARK: pasteboard type names
@@ -151,6 +155,10 @@ func prepare(_ s: Snapshot, dir: URL, at date: Date = Date()) -> (Entry, [[Rep]]
         .flatMap { String(data: $0, encoding: .utf8) }.flatMap { URL(string: $0) } }
     var e = Entry(copied: date, app: s.source, kind: .other, title: "", text: "", bytes: 0, count: s.items.count,
                   digest: digest, concealed: s.concealed, key: key)
+    // The page a text or a picture came from, as the browser wrote it; never for a password manager's copy.
+    let page = s.concealed ? nil : s.items.lazy.compactMap { item in
+        sourcePage(item.map(\.type)) { t in item.first { $0.type == t }?.data }
+    }.first
     if !files.isEmpty {
         e.kind = .files
         e.count = files.count
@@ -166,6 +174,7 @@ func prepare(_ s: Snapshot, dir: URL, at date: Date = Date()) -> (Entry, [[Rep]]
         e.bytes = imageBytes
         e.width = images == 1 ? w : 0; e.height = images == 1 ? h : 0
         e.thumb = firstImage
+        e.url = page
     } else if !strs.isEmpty {
         let t = strs.joined(separator: "\n")
         e.text = t
@@ -184,6 +193,7 @@ func prepare(_ s: Snapshot, dir: URL, at date: Date = Date()) -> (Entry, [[Rep]]
         } else {
             e.kind = .text
             e.title = headline(t)
+            e.url = page
         }
     } else {
         e.kind = .other

@@ -535,6 +535,11 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     }
 
     @objc func showInFinderFromMenu(_ sender: Any?) { showInFinder(picked, store: store) }
+    @objc func showInBrowserFromMenu(_ sender: Any?) { showInBrowser(picked, store: store) }
+    /// ⌘R, as in the panel (menu.swift, showOrigin).
+    func showOrigin() {
+        if !picked.isEmpty && picked.allSatisfy({ $0.page != nil }) { showInBrowserFromMenu(nil) } else { showInFinderFromMenu(nil) }
+    }
     @objc func openInBrowserFromMenu(_ sender: Any?) { openInBrowser(picked) }
 
     /// The list keys of Settings in this window (keys.swift): the same verbs on the selection, but nothing is pasted and
@@ -781,6 +786,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     static let verbs = ItemVerbs(paste: #selector(pasteIntoApp(_:)), pastePlain: #selector(pastePlainIntoApp(_:)), copy: #selector(copy(_:)),
                                  copyPlain: #selector(copyAsPlainText(_:)), share: #selector(shareFromMenu(_:)),
                                  openInBrowser: #selector(openInBrowserFromMenu(_:)), showInFinder: #selector(showInFinderFromMenu(_:)),
+                                 showInBrowser: #selector(showInBrowserFromMenu(_:)),
                                  delete: #selector(moveToRecentlyDeleted(_:)))
 
     /// The right-click on empty space, as Finder's: the views, Sort By, Show View Options.

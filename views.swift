@@ -200,7 +200,7 @@ final class Items {
     static func key(_ e: NSEvent, owner: BrowserController?) -> Bool {
         let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
         if e.keyCode == 49 && mods.isEmpty { owner?.quickLook(nil); return true }
-        if e.keyCode == 15 && mods == .command { owner?.showInFinderFromMenu(nil); return true }   // ⌘R
+        if e.keyCode == 15 && mods == .command { owner?.showOrigin(); return true }   // ⌘R
         return owner?.itemsKey(e) == true
     }
 }
