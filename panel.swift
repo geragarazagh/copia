@@ -712,7 +712,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         guard let w = window else { return }
         hiding = false
         view.field.stringValue = ""
-        sel.clear(); pending = nil
+        sel.clear(); pending = nil; landed = nil
         kindToken = nil; view.setToken(nil); suggestions = []
         keys = store.keys
         setDigits(false)
@@ -827,21 +827,34 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     /// Esc, step by step back, as Spotlight's (his recording 2026-11-15 09:27: Spotlight's first Esc returns to its empty
-    /// state, the second closes it; 0.6 closed at once with rows picked): the preview closes; then the search and the
-    /// picks are cleared together and the list has the keys, as on opening; then the panel goes.
+    /// state, the second closes it; 0.6 closed at once with rows picked): the preview closes; then the search is cleared
+    /// and the list has the keys, as on opening; then the panel goes. What was found and picked stays picked, in the
+    /// middle of the list among what was copied around it (escStep, selection.swift); other picks go with the search.
     func escape() {
         if preview.isOpen { closePreview(); return }
-        if !query.isEmpty || searching || !sel.isEmpty || kindToken != nil {
-            let had = !query.isEmpty || kindToken != nil
-            view.field.stringValue = ""
-            kindToken = nil; view.setToken(nil)
-            sel.clear(); pending = nil
-            window?.makeFirstResponder(view)
-            if had { filter() }
-            selectionChanged()
-            return
-        }
-        hide()
+        let had = !query.isEmpty || kindToken != nil
+        guard case .clear(let kept) = escStep(filtered: had, searching: searching, picked: sel, shown: suggesting ? [] : shown.map(\.id),
+                                              landed: landed) else { hide(); return }
+        view.field.stringValue = ""
+        kindToken = nil; view.setToken(nil)
+        sel = kept; pending = nil
+        landed = kept.isEmpty ? nil : kept
+        window?.makeFirstResponder(view)
+        if had { filter() }
+        selectionChanged()
+        if let c = kept.cursor { showInMiddle(c) }
+    }
+    /// The pick the last Esc left from a search: while it stands unchanged, the next Esc closes the panel.
+    private var landed: Selection?
+
+    /// Scrolls the entry's row to the middle of the list, at the height the panel is growing to (fitHeight).
+    private func showInMiddle(_ id: Int64) {
+        guard let r = rows.firstIndex(where: { if case .entry(let i) = $0 { return shown[i].id == id }; return false }) else { return }
+        view.table.tile()
+        let sight = contentHeight() - fieldH - 1 - 1 - factsH
+        let y = scrollTop(rowMiddle: view.table.rect(ofRow: r).midY, sight: sight, content: view.table.frame.height + 8)   // 8: the bottom inset
+        view.scroll.contentView.scroll(to: NSPoint(x: view.scroll.contentView.bounds.minX, y: y))
+        view.scroll.reflectScrolledClipView(view.scroll.contentView)
     }
 
     /// Keys while the list has them (no caret): the arrows move, ⇧ stretches, Esc steps back; Return, ⌫ and the rest

@@ -102,6 +102,18 @@ func unit() {
     s.move(-1, in: list, extending: false); check(s.order == [8], "↑ from the cursor \(s.order)")
     s.click(10); s.move(-1, in: list, extending: false); check(s.order == [10], "↑ stops at the top")
     s.click(9); s.toggle(7); s.remove([9]); check(s.order == [7], "delete leaves the order")
+    do {   // Esc after a search
+        var f = Selection(); f.click(2)
+        check(escStep(filtered: true, searching: true, picked: f, shown: [3, 2], landed: nil) == .clear(keeping: f), "Esc keeps the found pick")
+        check(escStep(filtered: true, searching: true, picked: f, shown: [3], landed: nil) == .clear(keeping: Selection()), "a pick not shown goes")
+        check(escStep(filtered: false, searching: false, picked: f, shown: [3, 2, 1], landed: f) == .close, "the next Esc closes")
+        var g = f; g.move(1, in: [3, 2, 1], extending: false)
+        check(escStep(filtered: false, searching: false, picked: g, shown: [3, 2, 1], landed: f) == .clear(keeping: Selection()), "moved on: the pick goes first")
+        check(escStep(filtered: false, searching: true, picked: Selection(), shown: [1], landed: nil) == .clear(keeping: Selection()), "the caret leaves the field")
+        check(escStep(filtered: false, searching: false, picked: Selection(), shown: [1], landed: nil) == .close, "nothing to clear")
+        check(scrollTop(rowMiddle: 1000, sight: 400, content: 5000) == 800 && scrollTop(rowMiddle: 60, sight: 400, content: 5000) == 0
+              && scrollTop(rowMiddle: 4990, sight: 400, content: 5000) == 4600 && scrollTop(rowMiddle: 60, sight: 400, content: 100) == 0, "in the middle, or as near as the ends allow")
+    }
     var one = Selection(); one.click(5); check(one.badge(5) == nil, "no badge for one")
 
     // Plurals, sizes, facts.
@@ -885,6 +897,18 @@ func keysTests() {
     check(!pc.suggesting, "«/usr/bin» matches no kind: a plain search")
     pc.escape()
     check(pc.kindToken == nil && pc.query.isEmpty, "Esc clears the token with the search")
+    do {
+        let last = pc.shown.last!
+        pc.sel.click(last.id)
+        pc.view.field.stringValue = "zzz-nothing"; pc.filter(); pc.escape()
+        check(pc.sel.isEmpty, "a pick the search does not show goes with it")
+        let text = pc.shown.last { $0.kind == .text }!
+        pc.view.field.stringValue = String(text.title.prefix(8)); pc.filter()
+        check(pc.shown.contains { $0.id == text.id }, "found by the beginning of its title")
+        pc.sel.click(text.id); pc.escape()
+        check(pc.sel.order == [text.id] && pc.query.isEmpty, "Esc keeps the found row picked in the whole list")
+        pc.sel.clear()
+    }
     // Kind-only items in their fixed slot, nothing else moves.
     func rowOf(_ k: Kind) -> Int { pc.rows.firstIndex { if case .entry(let i) = $0 { return pc.shown[i].kind == k }; return false }! }
     pc.sel.clear()
