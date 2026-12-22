@@ -153,8 +153,8 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         let pool = kindToken.map { k in all.filter { inPane($0, k) } } ?? all
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if q.isEmpty { shown = pool; found.reset("", ids: []) } else {
-            let (hit, byPicture) = store.searchWithPictures(q)
-            found.reset(q, ids: byPicture)
+            let (read, hit, byPicture) = store.find(q, readings: readingsOnOtherLayouts)
+            found.reset(read, ids: byPicture)
             shown = pool.filter { hit.contains($0.id) }
         }
         var r: [Row] = []

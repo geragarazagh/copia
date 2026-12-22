@@ -158,6 +158,36 @@ let fixedKeys: [(String, HotKey)] = [
     ("Down Arrow", HotKey(code: UInt32(kVK_DownArrow), mods: 0)),
 ]
 
+/// What was typed in a search, read on the other keyboard layouts turned on (layouts.swift). Main thread only, as the
+/// search is: the system's input source calls ask for it.
+func readingsOnOtherLayouts(_ typed: String) -> [String] {
+    func layout(_ src: TISInputSource) -> KeyLayout? {
+        guard let p = TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) else { return nil }   // an input method has none
+        let data = Unmanaged<CFData>.fromOpaque(p).takeUnretainedValue() as Data
+        let kind = UInt32(LMGetKbdType())
+        return data.withUnsafeBytes { raw -> KeyLayout? in
+            guard let table = raw.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return nil }
+            var typed: [(KeyLayout.Key, Character)] = []
+            for shift in [false, true] {
+                for code in 0..<UInt16(kVK_F17) {   // the printing keys come first; the keypad's repeat them
+                    var dead: UInt32 = 0, len = 0
+                    var chars = [UniChar](repeating: 0, count: 4)
+                    guard UCKeyTranslate(table, code, UInt16(kUCKeyActionDown), shift ? UInt32(shiftKey >> 8) & 0xFF : 0, kind,
+                                         OptionBits(1 << kUCKeyTranslateNoDeadKeysBit), &dead, 4, &len, &chars) == noErr, len > 0 else { continue }
+                    let s = String(utf16CodeUnits: chars, count: len)
+                    guard s.count == 1, let c = s.first, let u = c.unicodeScalars.first, u.value > 32, u.value != 127 else { continue }
+                    typed.append((KeyLayout.Key(code: code, shift: shift), c))
+                }
+            }
+            return KeyLayout(typed)
+        }
+    }
+    guard let now = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(), let current = layout(now) else { return [] }
+    let only = [kTISPropertyInputSourceType as String: kTISTypeKeyboardLayout as String] as CFDictionary
+    let list = TISCreateInputSourceList(only, false)?.takeRetainedValue() as? [TISInputSource] ?? []   // false: only those turned on
+    return otherReadings(typed, current: current, enabled: list.compactMap(layout))
+}
+
 /// Every pair of shortcuts that are the same key, as sentences for Settings. A global hot key wins over everything
 /// (Carbon takes it before any window), so a list key equal to one never works; two list keys equal to each other: one
 /// of them never works. Quick Pick clashes with any key that is its modifier and a digit.

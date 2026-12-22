@@ -276,6 +276,19 @@ final class Store {
         return line.count <= 64 * 1024 ? String(line) : nil
     }
 
+    /// The two windows' search: what was typed, or, when nothing holds it, the first of its `readings` on the other keyboard
+    /// layouts that something does (layouts.swift); `query` is the one that found, for marking the match.
+    func find(_ typed: String, readings: (String) -> [String]) -> (query: String, hits: Set<Int64>, byPicture: Set<Int64>) {
+        let q = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (hits, byPicture) = searchWithPictures(q)
+        if !hits.isEmpty || q.isEmpty { return (q, hits, byPicture) }
+        for t in readings(q) {
+            let (hits, byPicture) = searchWithPictures(t)
+            if !hits.isEmpty { return (t, hits, byPicture) }
+        }
+        return (q, [], [])
+    }
+
     // MARK: text in pictures (picturetext.swift)
 
     /// Entries whose pictures' text holds the folded query, read for the entry's present content only.

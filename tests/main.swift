@@ -656,6 +656,11 @@ func unit() {
         Copia.cleanPasteFolder(st2, all: true, now: Date(timeIntervalSinceNow: 31 * day)); check(!FileManager.default.fileExists(atPath: work.path), "and goes after 30 days")
         try? FileManager.default.removeItem(at: d)
     }
+    // Typed on the wrong layout (layouts.swift): read on the others only when nothing holds what was typed.
+    let wrong = ss.find("cfvjk`n", readings: { $0 == "cfvjk`n" ? ["самолёт"] : [] })
+    check(wrong.query == "самолёт" && wrong.hits.count == 5000, "a search on the wrong layout finds (\(wrong.hits.count))")
+    check(ss.find("power", readings: { _ in ["самолёт"] }).query == "power", "a search that finds is left as typed")
+    print("layouts turned on read «ghbdtn» as: \(readingsOnOtherLayouts("ghbdtn"))")
 
     // The paste folder: older than a day goes, the rest stays; at launch everything goes.
     let pdir = tmpDir("paste")
