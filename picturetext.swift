@@ -405,6 +405,11 @@ func pictureCheckStamp() -> String {
     ProcessInfo.processInfo.operatingSystemVersionString + " " + (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "")
 }
 
+/// Why there is no plain text in these picks: a picture copied a moment ago may still be waiting to be read.
+func noTextNote(_ picked: [Entry], store: Store) -> String {
+    picked.contains { $0.kind == .image && store.needsPictureText($0.id) } ? L("The text in this picture is not read yet") : L("No text")
+}
+
 // MARK: showing a match
 
 /// The line of a picture's text that holds the query, cut so the match is in sight, with the match's range in it.

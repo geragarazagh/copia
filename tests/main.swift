@@ -83,6 +83,9 @@ func unit() {
         var f = e; f.kind = .text; f.title = "hello"
         check(shownTitle(f) == "hello", "a text's title is its own")
     }
+    // A picture's plain text: the app's own words, else what was read in it; an address beside it is no text.
+    check(pictureWords(own: "a\tb", read: "a b") == "a\tb" && pictureWords(own: "", read: "a b") == "a b"
+          && pictureWords(own: "https://a.com/x.png", read: "SALE") == "SALE" && pictureWords(own: "", read: nil) == "", "a picture's words")
     // Selection, Finder's way plus the order.
     var s = Selection()
     let list: [Int64] = [10, 9, 8, 7, 6, 5]   // newest first, as shown
@@ -964,7 +967,19 @@ func keysTests() {
           && fm.items[8].keyEquivalent == "r" && fm.items[8].keyEquivalentModifierMask == .command, "files: Show in Finder ⌘R in its slot \(fm.items.map(\.title))")
     pc.sel.clear()
     let im = pc.contextMenu(row: rowOf(.image))!
-    check(im.items.count == 10 && !im.items[1].isEnabled && !im.items[4].isEnabled && im.items[0].isEnabled, "a picture: the same order, the plain-text items off")
+    check(im.items.count == 10 && !im.items[1].isEnabled && !im.items[4].isEnabled && im.items[0].isEnabled, "a picture not read yet: the same order, the plain-text items off")
+    // Once its text is read, a picture's plain text is that text: in the menu, ⌘Return and the queue.
+    let pic = pc.shown.first { $0.kind == .image }!
+    st.setPictureText(pic.id, digest: pic.digest, text: "read in the picture")
+    pc.sel.clear()
+    let im2 = pc.contextMenu(row: rowOf(.image))!
+    check(im2.items.count == 10 && im2.items[1].isEnabled && im2.items[4].isEnabled, "a picture with text: the plain-text items on")
+    pc.menuPastePlain()
+    check(pb.string(forType: .string) == "read in the picture" && pb.pasteboardItems?.first?.types.contains(.png) == false, "pasted as plain text: its text alone")
+    st.setPictureText(pic.id, digest: pic.digest, text: "")
+    let was = pb.changeCount
+    pc.sel.clear(); pc.sel.click(pic.id); pc.menuPastePlain()
+    check(pb.changeCount == was && pc.noteShown == "No text", "a picture without text: nothing written, said in the facts line")
     // The paster: without the permission, the explanation, no keys.
     let p = Paster()
     var denied = 0, posted = 0

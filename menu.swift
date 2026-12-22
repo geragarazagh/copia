@@ -15,7 +15,7 @@ struct ItemVerbs {
 }
 
 /// The item menu for these picks, in the one fixed order.
-func makeItemMenu(_ picked: [Entry], target: AnyObject, verbs v: ItemVerbs, keys: Keys, openWith: NSMenu) -> NSMenu {
+func makeItemMenu(_ picked: [Entry], target: AnyObject, verbs v: ItemVerbs, keys: Keys, openWith: NSMenu, store: Store) -> NSMenu {
     let m = NSMenu()
     m.autoenablesItems = false
     func add(_ title: String, _ action: Selector, _ key: HotKey? = nil) -> NSMenuItem {
@@ -25,7 +25,7 @@ func makeItemMenu(_ picked: [Entry], target: AnyObject, verbs v: ItemVerbs, keys
         m.addItem(it)
         return it
     }
-    let hasPlain = picked.contains { $0.kind != .image && $0.hasText }
+    let hasPlain = Copia.hasPlainText(picked, store: store)
     _ = add(L("Paste"), v.paste, keys.paste)
     add(L("Paste as Plain Text"), v.pastePlain, keys.plain == .fn ? nil : HotKey(code: keys.paste.code, mods: keys.paste.mods | keys.plain.carbon))
         .isEnabled = hasPlain
@@ -80,7 +80,7 @@ extension PanelController: NSMenuDelegate {
         if !sel.contains(id) { sel.click(id); selectionChanged() }
         let picked = sel.order.compactMap(entry)
         menuRow = row
-        return makeItemMenu(picked, target: self, verbs: Self.verbs, keys: keys, openWith: openWithMenu(picked))
+        return makeItemMenu(picked, target: self, verbs: Self.verbs, keys: keys, openWith: openWithMenu(picked), store: store)
     }
 
     /// Empty space in the panel.
@@ -109,13 +109,13 @@ extension PanelController: NSMenuDelegate {
         if !picked.isEmpty && picked.allSatisfy({ $0.page != nil }) { menuShowInBrowser() } else { menuShowInFinder() }
     }
 
-    /// Every picked text as plain text, joined by a new line (files give their names, images nothing); it joins the paste
+    /// Every picked text as plain text, joined by a new line (files give their names, pictures their text); it joins the paste
     /// queue as plain text, as any copy joins it.
     @objc func menuCopyPlain() {
         let picked = sel.order
         let es = picked.compactMap(entry)
         let t = Copia.plainText(es, store: store)
-        guard !t.isEmpty else { return }
+        guard !t.isEmpty else { noteNoText(es); return }
         let own = Copia.writePlain(t, concealed: es.contains(where: \.concealed), to: pasteboard); monitor?.ownCount = own
         used(picked)
         copied(picked, true)

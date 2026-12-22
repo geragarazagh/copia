@@ -387,7 +387,9 @@ final class App: NSObject, NSApplicationDelegate {
             let picked = a.dropFirst().compactMap { Int64($0) }.compactMap(store.entry)
             guard !picked.isEmpty else { return "error: nothing to paste" }
             if plain {
-                let own = Copia.writePlain(Copia.plainText(picked, store: store), concealed: picked.contains(where: \.concealed)); monitor.ownCount = own
+                let t = Copia.plainText(picked, store: store)
+                guard !t.isEmpty else { return "error: no plain text to paste" }
+                let own = Copia.writePlain(t, concealed: picked.contains(where: \.concealed)); monitor.ownCount = own
             } else {
                 let own = Copia.write(picked.map { ($0, store.reps($0.id)) }, store: store).count; monitor.ownCount = own
             }

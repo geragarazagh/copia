@@ -673,6 +673,7 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         }
         if plain {
             let text = Copia.plainText(sel.map(\.0), store: s)
+            guard !text.isEmpty else { cliFail("No plain text to copy.") }
             Copia.writePlain(text, concealed: sel.contains { $0.0.concealed })
         } else {
             Copia.write(sel, store: s)
