@@ -697,7 +697,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// ⌘F goes to the field from anywhere; ↓, ↑ or Tab from the field give the keys to the list.
     /// A query holds at most this many characters: a pasted 118 000 were laid out in the one-line field for 110 s
     /// (stress run 2026-11-27), and nobody searches by more than a paragraph.
-    let queryLimit = 1_000
+    static let queryLimit = 1_000
 
     func keyEquivalent(_ e: NSEvent) -> Bool {
         let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
@@ -719,7 +719,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             case ("a", [.command]): ed.selectAll(nil)
             case ("c", [.command]): ed.copy(nil)
             case ("x", [.command]): ed.cut(nil)
-            case ("v", [.command]): pasteText(into: ed, limit: queryLimit)
+            case ("v", [.command]): pasteText(into: ed, limit: PanelController.queryLimit)
             case ("z", [.command]): ed.undoManager?.undo()
             case ("z", [.command, .shift]): ed.undoManager?.redo()
             case (_, [.command]) where e.keyCode == 51: ed.deleteToBeginningOfLine(nil)   // ⌘⌫, as in every text field
@@ -730,7 +730,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         switch (key, mods) {
         case ("a", [.command]): selectAll()
         case ("z", [.command]): if appUndo.canUndo { appUndo.undo() }
-        case ("v", [.command]): focusSearch(); if let ed = window?.fieldEditor(false, for: view.field) as? NSTextView { pasteText(into: ed, limit: queryLimit) }
+        case ("v", [.command]): focusSearch(); if let ed = window?.fieldEditor(false, for: view.field) as? NSTextView { pasteText(into: ed, limit: PanelController.queryLimit) }
         case ("r", [.command]): showOrigin()   // Spotlight's and Finder's Show in Finder; a copied page's Show in Browser
         case ("c", [.command, .option, .shift]): menuCopyPlain()   // the big window's Edit menu has the same
         default: return false   // ⌘C, ⌘⌫ and the rest are the settable keys (bindingKey)

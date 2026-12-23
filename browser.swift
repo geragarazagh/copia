@@ -114,7 +114,16 @@ func appName(_ id: String?) -> String {
 
 // MARK: the controller
 
+/// ⌘V, Edit › Paste and the right-click menu all come here.
+final class SearchEditor: NSTextView {
+    override func paste(_ sender: Any?) {
+        guard NSPasteboard.general.string(forType: .string) != nil else { return }   // pasteText hands a copy with no text back to paste
+        pasteText(into: self, limit: PanelController.queryLimit)
+    }
+}
+
 final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation {
+    private lazy var searchEditor: SearchEditor = { let e = SearchEditor(); e.isFieldEditor = true; return e }()
     /// The app's one undo (panel.swift, appUndo): Edit > Undo here also takes back what the panel deleted.
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { appUndo }
 
@@ -777,6 +786,10 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     }
 
     /// ⌘F: into the search field (a selector of its own: NSCollectionView answers Find itself and swallowed it).
+    /// The search's editor takes a paste as the panel's does (pasteText, panel.swift): AppKit's own let a copied text with
+    /// many direction marks bring the app down here too (found by imp, 2026-12-23).
+    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? { client is NSSearchField ? searchEditor : nil }
+
     @objc func focusSearch(_ sender: Any?) {
         guard pane != .settings, let s = searchItem else { return }
         if #available(macOS 14.0, *) { s.beginSearchInteraction() }
