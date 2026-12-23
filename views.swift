@@ -52,13 +52,15 @@ final class SidebarController: NSViewController, NSTableViewDataSource, NSTableV
         table.delegate = self
         table.focusRingType = .none
         table.floatsGroupRows = false
+        table.allowsEmptySelection = false   // as in Finder: ⌘-click on the open pane leaves it open (it crashed until 0.9)
         scroll.documentView = table
         view = scroll
     }
 
     func numberOfRows(in t: NSTableView) -> Int { rows.count + 1 }   // + the section's title
 
-    private func pane(_ row: Int) -> Pane? { row == 0 ? nil : rows[row - 1] }
+    /// -1 (nothing selected) and the title are no pane.
+    private func pane(_ row: Int) -> Pane? { row > 0 ? rows[row - 1] : nil }
 
     func tableView(_ t: NSTableView, isGroupRow row: Int) -> Bool { row == 0 }
     func tableView(_ t: NSTableView, heightOfRow row: Int) -> CGFloat { row > 0 && pane(row) == nil ? 12 : 28 }
