@@ -1434,7 +1434,9 @@ func browserTests() {
     b.copy(nil)
     check(b.pasteboard.pasteboardItems?.count ?? 0 >= 1, "⌘C writes the picks")
     b.selectionChanged(to: [s[1]])
+    RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
     b.moveToRecentlyDeleted(nil)
+    RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02))
     check(b.shown.count == ids.count - 1 && st.entries(deleted: true).map(\.id) == [s[1]], "⌘⌫ into Recently Deleted")
     check(b.order == [s[2]], "the next one takes its place")
     b.open(pane: .deleted)
@@ -1442,6 +1444,17 @@ func browserTests() {
     b.selectionChanged(to: [s[1]])
     b.putBack(nil)
     check(st.entries(deleted: true).isEmpty && st.entries().count == ids.count, "Put Back returns it")
+    // Each step goes back and forth as often as asked: Put Back, then the Delete before it.
+    let turn = { _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.02)) }   // a step is a pass of the run loop
+    do {
+        let um = appUndo
+        let gone = { st.entries(deleted: true).map(\.id) == [s[1]] }
+        turn(); um.undo(); check(gone(), "⌘Z takes Put Back back")
+        um.redo(); check(!gone(), "⇧⌘Z puts it back again")
+        um.undo(); um.undo(); check(!gone(), "⌘Z twice: Put Back, then the Delete")
+        um.redo(); check(gone(), "⇧⌘Z deletes it again")
+        um.undo(); check(!gone(), "and ⌘Z brings it back again")
+    }
     st.delete([s[4]]); st.erase([s[4]])
     check(!st.entries().contains { $0.id == s[4] } && !st.entries(deleted: true).contains { $0.id == s[4] }, "Delete Immediately removes it for good")
     check(HotKey.standard.text.hasPrefix("⌥⌘"), "the hot key reads ⌥⌘C: \(HotKey.standard.text)")

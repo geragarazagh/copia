@@ -637,8 +637,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         let next = nextAfter(ids)
         guard store.delete(ids) else { return }
         order = []   // a second ⌘⌫ while they fade had the same ones again, and left an empty step for ⌘Z
-        window?.undoManager?.registerUndo(withTarget: self) { $0.restore(ids) }
-        window?.undoManager?.setActionName(L("Delete"))
+        undoStep(ids, L("Delete"), deleted: true)
         // The deleted items fade (150 ms, the system's ease), then the rest close up in one frame; the status bar says
         // where they went (his review of 0.4: deleting was silent).
         let views = ids.compactMap { content.items?.anchorView(for: $0) }.filter { !($0 === content.items?.anchorView(for: nil)) }
@@ -669,13 +668,19 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     }
     private var statusNote: String?
 
-    private func restore(_ ids: [Int64]) {
-        store.undelete(ids)
-        window?.undoManager?.registerUndo(withTarget: self) { c in c.store.delete(ids); c.reload(); c.panelReload() }
-        if pane != .deleted { order = ids }
-        reload()
-        content.items?.scrollToSelection()   // HIG, Undo: show what came back
-        panelReload()
+    /// One step of Edit > Undo between the history and Recently Deleted (`deleted`: they were just deleted), there and back as
+    /// often as asked: Put Back is taken back too, and a redone Delete can be undone again.
+    private func undoStep(_ ids: [Int64], _ name: String, deleted: Bool) {
+        appUndo.registerUndo(withTarget: self) { c in
+            if deleted { c.store.undelete(ids) } else { guard c.store.delete(ids) else { return } }
+            c.undoStep(ids, name, deleted: !deleted)
+            // HIG, Undo: show what came back, in the list it came back to.
+            if deleted == (c.pane != .deleted) { c.order = ids } else { c.order.removeAll { ids.contains($0) } }
+            c.reload()
+            c.content.items?.scrollToSelection()
+            c.panelReload()
+        }
+        appUndo.setActionName(name)
     }
 
     /// The row that takes the first deleted row's place, as the panel and Finder pick it.
@@ -691,6 +696,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         let ids = order
         guard pane == .deleted, !ids.isEmpty else { return }
         store.undelete(ids)
+        undoStep(ids, L("Put Back"), deleted: false)
         order = []
         reload()
         panelReload()
@@ -726,8 +732,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
             guard r == .alertFirstButtonReturn else { return }
             let ids = self.store.entries().map(\.id)
             guard self.store.delete(ids) else { return }
-            w.undoManager?.registerUndo(withTarget: self) { $0.restore(ids) }
-            w.undoManager?.setActionName(L("Clear"))
+            self.undoStep(ids, L("Clear"), deleted: true)
             self.reload()
             self.panelReload()
         }
