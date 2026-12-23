@@ -21,7 +21,7 @@ Local macOS clipboard manager in plain Swift + AppKit + SQLite WAL (`~/.local/sh
 ## Build & Test
 
 - `./build` — builds ad-hoc signed `Copia.app` (`-target arm64-apple-macos13.0`). Works with Xcode Command Line Tools alone (falls back to `iconutil` from `docs/icon.png`). Full Xcode is used for vector `Assets.car` (required when `SIGN_ID` is set).
-- `./test` — off-screen tests: unit, capture, copy, links, link icons (renders too with `COPIA_RENDER=1`: they show on the screen). Unit tests alone: `$TMPDIR/copia-tests unit` after it. `./test general` writes to the general pasteboard; `./test vm` needs the author's test machine.
+- `./test` — off-screen tests of what guards the history or once broke (store, deleting, queue, capture, copy). `$TMPDIR/copia-tests qlcrash` shows windows: a test machine only.
 
 ## Invariants
 
