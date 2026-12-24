@@ -55,8 +55,9 @@ final class PasteQueue: NSObject {
     private var placedAt = 0.0          // ProcessInfo uptime, the clock of CGEventSource's «seconds since»
     private var placedCount = -1
     private var pasting = false
-    private var settleTimer: Timer?
-    private var renewTimer: Timer?
+    private var settleTimer: DispatchSourceTimer?
+    private var renewTimer: DispatchSourceTimer?
+    private var settleID = 0, renewID = 0
     private var renewAfter = 0.05
     /// What the keyboard and mouse are doing, as the session tells any app without a permission; the tests set them.
     /// ⌘ held, and which keys are down, are read live. The «seconds since the last key / modifier / click» clocks are
@@ -70,6 +71,11 @@ final class PasteQueue: NSObject {
     var vDown: () -> Bool = { CGEventSource.keyState(.combinedSessionState, key: PasteQueue.vKey) }
     var sinceKey: () -> Double = { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) }
     var sinceFlags: () -> Double = { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .flagsChanged) }
+    /// Another app came to the front less than half a second ago. ⌘Tab holds ⌘, and a click on a window is a click: an app that
+    /// looks at the clipboard as it comes forward read as a paste, and its item was used up unseen. Then only V itself, down
+    /// at that moment, is a paste.
+    var switched: () -> Bool = { false }
+    private var switchedAt = 0.0, front: pid_t?
     var sinceClick: () -> Double = { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseUp) }
 
     /// The key that types «v» with ⌘ in the person's layout (⌘ shortcuts use the ASCII-capable layout: Russian keeps
@@ -95,6 +101,37 @@ final class PasteQueue: NSObject {
     init(store: Store, pasteboard: NSPasteboard = .general) {
         self.store = store
         pb = pasteboard
+        super.init()
+        let ws = NSWorkspace.shared
+        front = ws.frontmostApplication?.processIdentifier
+        ws.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            self?.frontIs((n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier)
+        }
+        switched = { [weak self] in
+            guard let self else { return false }
+            self.frontIs(ws.frontmostApplication?.processIdentifier)   // the app may ask before its notification is here
+            return ProcessInfo.processInfo.systemUptime - self.switchedAt < 0.5
+        }
+    }
+
+    private func frontIs(_ pid: pid_t?) {
+        guard pid != front else { return }
+        front = pid
+        switchedAt = ProcessInfo.processInfo.systemUptime
+    }
+
+    /// On time: macOS holds an ordinary timer of a background app back (25 ms asked, 27-29 given, 150 and more in a throttled
+    /// one), and a press made meanwhile pasted the same item again. On the run loop's common modes, not the main queue, which
+    /// stands still while an alert opened from it is up.
+    private func strictTimer(_ seconds: Double, _ body: @escaping () -> Void) -> DispatchSourceTimer {
+        let t = DispatchSource.makeTimerSource(flags: .strict, queue: .global(qos: .userInteractive))
+        t.schedule(deadline: .now() + seconds, leeway: .nanoseconds(0))
+        t.setEventHandler {
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue, body)
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+        t.resume()
+        return t
     }
 
     func open() {
@@ -108,8 +145,8 @@ final class PasteQueue: NSObject {
     /// dies with the queue.
     func close() {
         guard isOpen else { return }
-        settleTimer?.invalidate(); settleTimer = nil
-        renewTimer?.invalidate(); renewTimer = nil
+        settleTimer?.cancel(); settleTimer = nil
+        renewTimer?.cancel(); renewTimer = nil
         renewAfter = 0.05
         if pb.changeCount == placedCount, let i = nextIndex ?? last, let e = store.entry(ids[i]) {
             if plainAt.contains(i) { let own = Copia.writePlain(Copia.plainText([e], store: store), concealed: e.concealed, to: pb); monitor?.ownCount = own }
@@ -167,7 +204,7 @@ final class PasteQueue: NSObject {
 
     /// Puts the next item on the clipboard as promised data, in one write as any of Copia's copies.
     private func place() {
-        renewTimer?.invalidate(); renewTimer = nil
+        renewTimer?.cancel(); renewTimer = nil
         // A copy made a moment ago and not read yet would be written over, and be nowhere: neither on the clipboard, nor in
         // the queue, nor in the history. The item waits for it (clipboardRead).
         if let m = monitor, m.pb.name == pb.name, m.unread { owed = true; return }
@@ -242,7 +279,7 @@ final class PasteQueue: NSObject {
         let cmd = cmdDown(), key = sinceKey(), flags = sinceFlags(), click = sinceClick()
         // ⌘ is held (⌘V, ⇧⌘V, ⌥⇧⌘V); or a key or a modifier went down or up after the item was placed (⌘ already let go
         // when a slow app reads), or a click did (Edit > Paste, a Paste button), and not long ago.
-        let paste = cmd || (key < since && key < 1.0) || (flags < since && flags < 1.0) || (click < since && click < 1.5)
+        let paste = cmd && vDown() || !switched() && (cmd || (key < since && key < 1.0) || (flags < since && flags < 1.0) || (click < since && click < 1.5))
         if traceEvents {
             FileHandle.standardError.write(Data(String(format: "  since %.3f cmd %d v %d key %.3f flags %.3f click %.3f -> %@\n",
                 since, cmd ? 1 : 0, vDown() ? 1 : 0, key, flags, click, paste ? "paste" : (pasting ? "same paste" : "no")).utf8))
@@ -254,37 +291,39 @@ final class PasteQueue: NSObject {
             // later, 50 ms doubling to 5 s (Clipbara's backoff), so the two never spin. The first renewal is as quick as
             // the settle: a ⌘V soon after such a read must find the item promised again.
             if renewTimer == nil {
-                let t = Timer(timeInterval: renewAfter, repeats: false) { [weak self] _ in
-                    guard let self else { return }
+                renewID += 1
+                let id = renewID
+                renewTimer = strictTimer(renewAfter) { [weak self] in
+                    guard let self, self.renewTimer != nil, self.renewID == id else { return }   // called off meanwhile
                     self.renewTimer = nil
                     // A copy made since (not yet read by the monitor) stays: it joins the queue at the next poll.
                     if self.pb.changeCount == self.placedCount { self.place() }
                 }
-                RunLoop.main.add(t, forMode: .common)
-                renewTimer = t
                 renewAfter = min(5, renewAfter * 2)
             }
             return
         }
         renewAfter = 0.05
         if !pasting { pasting = true; pastes += 1 }
-        settleTimer?.invalidate()
-        let t = Timer(timeInterval: PasteQueue.settle, repeats: false) { [weak self] _ in self?.advance() }
-        RunLoop.main.add(t, forMode: .common)
-        settleTimer = t
+        settleTimer?.cancel()
+        settleID += 1
+        let id = settleID
+        settleTimer = strictTimer(PasteQueue.settle) { [weak self] in
+            if let self, self.settleTimer != nil, self.settleID == id { self.advance() }
+        }
     }
 
     /// The next item was dragged out of the deck and dropped into an app: that is a paste too.
     func take() {
         guard isOpen, !pending.isEmpty else { return }
-        settleTimer?.invalidate(); settleTimer = nil
+        settleTimer?.cancel(); settleTimer = nil
         pasting = true
         advance()
     }
 
     /// The paste is over: the next item takes its place.
     func advance() {
-        settleTimer?.invalidate(); settleTimer = nil
+        settleTimer?.cancel(); settleTimer = nil
         guard pasting, isOpen else { return }
         pasting = false
         guard !pending.isEmpty else { return }
