@@ -24,8 +24,13 @@ final class Monitor {
     private(set) var lastCount: Int
     private(set) var denied = false
     private var timer: Timer?
-    private let queue = DispatchQueue(label: "com.geragaraza.copia.read", qos: .userInitiated)
+    private var queue = DispatchQueue(label: "com.geragaraza.copia.read", qos: .userInitiated)
     private var reading = false
+    /// An app that promised its data and hangs holds the read for as long as it hangs (over 70 s measured, no limit of macOS's
+    /// own), and nothing copied after it was recorded. After this long the read is left to itself, on a queue of its own, and
+    /// the next copy is read beside it; should the data come after all, it is still a copy.
+    static var patience: TimeInterval = 5
+    private var readingSince = Date.distantPast, readID = 0
     private var waiting: (Int, Date, String?)?
     private var emptyCount = -1   // an empty read of this count is still being tried again
     /// A copy on the clipboard that is not in hand yet: not polled, being read, or cleared by an app that has still to
@@ -68,6 +73,7 @@ final class Monitor {
 
     func poll() {
         let c = pb.changeCount
+        if reading, Date().timeIntervalSince(readingSince) > (waiting == nil ? 4 : 1) * Self.patience { leaveRead() }
         guard c != lastCount else { return }
         lastCount = c
         if c == ownCount { if !unread { settled() }; return }
@@ -83,11 +89,23 @@ final class Monitor {
     private func request(_ count: Int, _ deadline: Date, _ front: String?) {
         if reading { waiting = (count, deadline, front); return }
         reading = true
-        let pb = pb
+        readingSince = Date()
+        readID += 1
+        let pb = pb, id = readID
         queue.async {
             let r = Monitor.read(pb, count: count)
-            DispatchQueue.main.async { self.finished(r, count, deadline, front) }
+            DispatchQueue.main.async {
+                if id == self.readID { self.finished(r, count, deadline, front); return }
+                if case .copy(var s) = r { if s.source == nil { s.source = front }; self.onCopy?(s) }   // left, and come after all
+            }
         }
+    }
+
+    private func leaveRead() {
+        readID += 1
+        queue = DispatchQueue(label: "com.geragaraza.copia.read", qos: .userInitiated)
+        reading = false
+        if let w = waiting { waiting = nil; request(w.0, w.1, w.2) } else if !unread { settled() }
     }
 
     private func finished(_ r: ReadResult, _ count: Int, _ deadline: Date, _ front: String?) {
