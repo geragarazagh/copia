@@ -464,7 +464,11 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         let s = openCliStore(dataDir)
         if let v = rest.first {
             guard let k = keepNames.first(where: { $0.0 == v })?.1 else { cliFail(misuse) }
-            if k.seconds != nil, Store.isDamaged(in: dataDir) { cliFail("The history file is damaged: nothing is cleaned out of it.") }
+            // This Store does not look for damage itself: untold, it would delete the pictures and long texts whose rows cannot be read.
+            if Store.isDamaged(in: dataDir) {
+                if k.seconds != nil { cliFail("The history file is damaged: nothing is cleaned out of it.") }
+                s.setDamaged()
+            }
             // The window asks «Delete N objects immediately?» when a shorter period would remove older copies.
             let n = s.olderThan(k)
             if n > 0 && !yes { cliFail("\(n) older \(n == 1 ? "item" : "items") would be deleted immediately: add --yes.") }
