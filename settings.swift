@@ -308,6 +308,7 @@ final class SettingsView: FlippedLayout {
     /// «Keep Messages» is shortened (0.5 removed them at once, with no way back).
     @objc private func keepChanged() {
         guard let o = owner, let k = (keep.selectedItem?.representedObject as? String).flatMap(Keep.init) else { return }
+        guard !o.store.damaged || k.seconds == nil else { refresh(); NSSound.beep(); return }   // nothing is cleaned out of a damaged history
         let apply = {
             o.store.keep = k
             guard o.store.keep == k else { self.refresh(); NSSound.beep(); return }   // not written: nothing goes by it

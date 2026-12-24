@@ -264,9 +264,18 @@ func dayTests() {
     let plainOne = put(textSnap("same words")), po = entryFiles(s.entry(plainOne)!, store: s, forOpening: true, toEdit: true)[0]
     s.edit(plainOne, plain: "same words", rtf: Data("{\\rtf1 {\\b same} words}".utf8)); try! Data("other words".utf8).write(to: po)
     let parted = back(); check(parted.count == 1 && parted[0] != plainOne && s.reps(plainOne)[0].contains { $0.type == rtf }, "bold here, saved there: both kept")
-    s.delete(parted); try! Data("words after deleting".utf8).write(to: po); let after = back()
+    try! Data("same words".utf8).write(to: po); let held2 = s.entry(parted[0])!.digest
+    s.edit(parted[0], plain: "same words", rtf: Data("{\\rtf1 {\\b same} words}".utf8))
+    check(back().isEmpty && s.reps(parted[0])[0].contains { $0.type == rtf } && s.entry(parted[0])!.digest != held2, "bold here, the same words saved there: still bold")
+    let exported = po.deletingLastPathComponent().appendingPathComponent("My export.pdf"); try! Data("x".utf8).write(to: exported)
+    s.delete(parted); check(back().isEmpty && s.entry(parted[0])!.deleted != nil, "deleted here and unchanged there: it stays deleted")
+    Copia.cleanPasteFolder(s, launch: true, now: Date(timeIntervalSinceNow: 20 * day)); check(fm.fileExists(atPath: exported.path), "an export beside it is the person's")
+    try! Data("words after deleting".utf8).write(to: po); let after = back()
     check(after.count == 1 && after != parted && s.entry(after[0])!.deleted == nil, "saved after it was deleted here: in the history, not among the deleted")
     s.delete(after); s.erase(after); check(!fm.fileExists(atPath: po.path), "Delete Immediately takes the file of the entry it became")
+    let again2 = put(textSnap("copied twice")), af = entryFiles(s.entry(again2)!, store: s, forOpening: true, toEdit: true)[0]
+    check(put(Snapshot(items: [[Rep(type: str, data: Data("copied twice".utf8)), Rep(type: html, data: Data("<i>copied twice</i>".utf8))]], source: "x")) == again2, "copied again with other types: the same entry")
+    try! Data("copied twice, corrected".utf8).write(to: af); check(back() == [again2], "and the save still goes into it")
     // Two pictures of a copy reverted here: each save is kept.
     let mf = entryFiles(s.entry(twoPics)!, store: s, toEdit: true)
     s.editPicture(twoPics, item: 0, png: testImage("Z", (0.9, 0.9, 0.2)))
@@ -403,6 +412,7 @@ func dayTests() {
         check(!due(400) && !due(400.5) && due(2.6) && due(2.7), "a year ahead: nothing is cleaned; set right, it goes on")
         check(!due(20) && !due(20.9) && due(21.1) && due(21.2), "a holiday: a day later")
         check(!due(30) && due(40) && !due(50) && due(60), "opened once in ten days: cleaned every other time, not never")
+        check(!due(70) && !due(470) && !due(470.5), "a year ahead after a holiday: that waits too"); _ = due(72)
         cs.removeSetting("clock"); let (oe, oi) = prepare(textSnap("the newest"), dir: c, at: now)!; _ = cs.add(oe, oi)
         check(!due(100), "the first cleaning of this version goes by the newest copy")
         // An id of a file still open elsewhere is not given to another copy.
@@ -425,7 +435,7 @@ func dayTests() {
             var told = 0; ds.onDamage = { told += 1 }
             let n = ds.entries().count, before = ds.damaged
             check(before == (n < 300), "and by a read that breaks off (\(n))")
-            ds.setDamaged(); check(told == 1 || before, "told once"); ds.eraseOlder(than: .day1); check(!ds.purge() && ds.entries().count == n, "nothing is cleaned out of it")
+            ds.setDamaged(); check(told <= 1 && (before || told == 1), "told once"); ds.eraseOlder(than: .day1); check(!ds.purge() && ds.entries().count == n, "nothing is cleaned out of it")
         } else { check(false, "the store with a damaged page opens") }
     }
 

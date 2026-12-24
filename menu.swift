@@ -199,7 +199,7 @@ func fileName(_ title: String, _ n: Int) -> String {
 }
 
 /// Real files for an entry: its own files, its pictures as PNG files, or (to open a text) the text as a file;
-/// made in paste/, which lives 24 h, like the files of a copy.
+/// made in paste/, which lives 24 h, like the files of a copy; a month when it is opened in another app (cleanPasteFolder).
 /// `toEdit`: opened in an app that may save into it (openwith.swift).
 func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false, toEdit: Bool = false, looked: Bool = false) -> [URL] {
     let furl = NSPasteboard.PasteboardType.fileURL.rawValue

@@ -12,12 +12,12 @@ enum OpenWith {
 
     /// In each of them: how its files stood when they were handed out or last taken back (name, time and size; not told by times
     /// alone: a save a second after the last one is as much a save), whose they are and what that entry held then.
-    private struct Note: Codable { var files: [String: String], entry: Int64, held: String, concealed: Bool, taken = false, looked = false }
+    private struct Note: Codable { var files: [String: String], entry: Int64, held: String, key: String?, concealed: Bool, taken = false, looked = false }
     private static let note = ".copia"
 
     /// `looked`: made for Quick Look, whose Open With button hands the same file on.
     static func handedOut(_ d: URL, _ e: Entry, looked: Bool) {
-        write(Note(files: Dictionary(files(d).map { ($0.lastPathComponent, stamp($0)) }, uniquingKeysWith: { a, _ in a }), entry: e.id, held: e.digest, concealed: e.concealed, looked: looked), d)
+        write(Note(files: Dictionary(files(d).map { ($0.lastPathComponent, stamp($0)) }, uniquingKeysWith: { a, _ in a }), entry: e.id, held: e.digest, key: e.key, concealed: e.concealed, looked: looked), d)
     }
     private static func write(_ n: Note, _ d: URL) {
         try? JSONEncoder().encode(n).write(to: d.appendingPathComponent(note), options: .atomic)
@@ -48,10 +48,14 @@ enum OpenWith {
     }
     private static func stamp(_ u: URL) -> String { let (t, n) = look(u); return "\(t.timeIntervalSince1970) \(n)" }
 
-    /// The entry's files in the folder saved since, and when the last of them was.
-    static func saved(_ d: URL) -> (files: [URL], last: Date?) {
+    /// Whether they came from a password manager.
+    static func concealed(_ d: URL) -> Bool { read(d)?.concealed == true }
+
+    /// The entry's files in the folder saved since, and when the last of them was; `all`: an export or a copy the person saved beside
+    /// them too, which is not taken back but is theirs.
+    static func saved(_ d: URL, all: Bool = false) -> (files: [URL], last: Date?) {
         guard let n = read(d) else { return ([], nil) }
-        let new = files(d).filter { n.files[$0.lastPathComponent] != stamp($0) && ours($0, n) }
+        let new = files(d).filter { n.files[$0.lastPathComponent] != stamp($0) && (all || ours($0, n)) }
         return (new, new.map { look($0).0 }.max())
     }
 
@@ -79,7 +83,9 @@ enum OpenWith {
                 if now.timeIntervalSince(look(u).0) < 0.5 { soon = true; continue }
                 let s = stamp(u)
                 guard unreadable[u.path] != s else { continue }
-                let e = store.entry(n.entry), apart = e?.digest != n.held || e?.deleted != nil
+                let e = store.entry(n.entry)
+                // The same words copied again from elsewhere are the same entry; edited here, words or styles, they are not what was handed out.
+                let apart = e == nil || e?.deleted != nil || e?.digest != n.held && (e?.key == nil || e?.key != n.key || store.hasOriginal(n.entry))
                 switch take(u, e, apart: apart, concealed: n.concealed, store) {
                 case .unreadable: unreadable[u.path] = s; continue
                 case .refused: continue   // a full disk: tried again
@@ -87,7 +93,7 @@ enum OpenWith {
                 case .into(let id):
                     if !changed.contains(id) { changed.append(id) }
                     // Pictures of one copy that part from it each become an entry of their own, at every save.
-                    if !apart || n.files.count == 1 || u.pathExtension.lowercased() != "png" { n.entry = id; if let e = store.entry(id) { n.held = e.digest } }
+                    if !apart || n.files.count == 1 || u.pathExtension.lowercased() != "png" { n.entry = id; if let e = store.entry(id) { n.held = e.digest; n.key = e.key } }
                 }
                 n.files[u.lastPathComponent] = s
                 n.taken = true
@@ -100,7 +106,7 @@ enum OpenWith {
     private enum Taken { case into(Int64), same, unreadable, refused }
 
     /// Puts the file's content into its entry. The same content saved again changes nothing: it cost a page's text its HTML.
-    /// `apart`: the entry was edited, reverted, copied anew or deleted since the file was handed out. Neither text is thrown away
+    /// `apart`: the entry was edited, reverted or deleted since the file was handed out. Neither text is thrown away
     /// then: the saved one is an entry of its own.
     private static func take(_ u: URL, _ e: Entry?, apart: Bool, concealed: Bool, _ store: Store) -> Taken {
         func alone(_ reps: [Rep]) -> Taken {
@@ -121,16 +127,16 @@ enum OpenWith {
             guard let a = try? NSAttributedString(url: u, options: [.documentType: ext == "rtf" ? NSAttributedString.DocumentType.rtf : .rtfd], documentAttributes: nil), a.length > 0 else { return .unreadable }
             let all = NSRange(location: 0, length: a.length), plain = a.string.replacingOccurrences(of: "\u{FFFC}", with: "")
             let rtf = a.rtf(from: all, documentAttributes: [:]), rtfd = ext == "rtfd" ? a.rtfd(from: all, documentAttributes: [:]) : nil
+            if let e, let now = styledText(store.reps(e.id), store: store), same(a, now) { return .same }
             guard !apart, let e else {
                 return alone([Rep(type: str, data: Data(plain.utf8))] + (rtf.map { [Rep(type: rtfType, data: $0)] } ?? []) + (rtfd.map { [Rep(type: flatRTFD, data: $0)] } ?? []))
             }
-            if let now = styledText(store.reps(e.id), store: store), same(a, now) { return .same }
             return store.edit(e.id, plain: plain, rtf: rtf, rtfd: rtfd) ? .into(e.id) : .refused
         }
         var enc = String.Encoding.utf8
         guard let t = (try? String(contentsOf: u, encoding: .utf8)) ?? (try? String(contentsOf: u, usedEncoding: &enc)), !t.isEmpty else { return .unreadable }
+        if t == e?.text { return .same }   // also of one made bold or deleted here: added, it would lose that, or come back
         guard !apart, let e else { return alone([Rep(type: str, data: Data(t.utf8))]) }
-        if t == e.text { return .same }
         return store.edit(e.id, plain: t, rtf: nil) ? .into(e.id) : .refused
     }
 

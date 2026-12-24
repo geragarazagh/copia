@@ -185,8 +185,10 @@ final class Store {
         defer { setSetting("clock", String(t)) }
         // Before the first cleaning of this version: since the newest copy.
         let last = setting("clock").flatMap(Double.init) ?? query("SELECT MAX(copied) FROM entries", [], { sqlite3_column_double($0, 0) }).first.flatMap { $0 > 0 ? $0 : nil }
-        guard let jumped = setting("clock.jumped").flatMap(Double.init) else {
-            guard let last, t - last > 3 * 86400 else { return true }
+        // While one wait is on, only a gap of more than a month starts another: a Copia opened once in ten days was never cleaned.
+        let gap = last.map { t - $0 } ?? 0, pending = setting("clock.jumped").flatMap(Double.init)
+        guard let jumped = pending, gap <= 31 * 86400 else {
+            guard gap > 3 * 86400 else { return true }
             setSetting("clock.jumped", String(t))
             return false
         }

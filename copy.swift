@@ -180,8 +180,8 @@ enum Copia {
     }
 
     /// Whether somebody saved into this folder of paste/ after Copia made it: a text opened with Open With and written in.
-    private static func written(_ d: URL) -> Date? {
-        if OpenWith.isFolder(d) { return OpenWith.saved(d).last }
+    private static func written(_ d: URL, all: Bool = false) -> Date? {
+        if OpenWith.isFolder(d) { return OpenWith.saved(d, all: all).last }
         let made = (try? d.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
         // 5 s: Copia's own write of a large text ends after its folder was made.
         return ((try? FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
@@ -202,9 +202,9 @@ enum Copia {
             // One open in another app lives a month from the last save taken back, which touches its folder: its document may stand
             // open for days, and with the folder gone the next save went nowhere. A password's a day all the same.
             let made = max(v?.creationDate ?? .distantPast, OpenWith.isFolder(d) ? v?.contentModificationDate ?? .distantPast : .distantPast)
-            if let saved = written(d), now.timeIntervalSince(saved) < 30 * 86400 { continue }
-            let e = OpenWith.owner(d).flatMap(store.entry)
-            if launch && (e == nil || e!.concealed) || byAge && now.timeIntervalSince(made) > (e?.concealed == false && OpenWith.open(d) ? 30 : 1) * 86400 { try? fm.removeItem(at: d) }
+            let e = launch ? OpenWith.owner(d).flatMap(store.entry) : nil, secret = e?.concealed == true || OpenWith.concealed(d)
+            if let saved = written(d, all: !secret), now.timeIntervalSince(saved) < 30 * 86400 { continue }
+            if launch && (e == nil && !OpenWith.worked(d) || secret) || (byAge || secret) && now.timeIntervalSince(made) > (!secret && OpenWith.open(d) ? 30 : 1) * 86400 { try? fm.removeItem(at: d) }
         }
     }
 
