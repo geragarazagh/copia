@@ -21,6 +21,12 @@ enum Keep: String, CaseIterable {
 /// Recently Deleted keeps what was deleted for 30 days, as Notes, Photos and Voice Memos do.
 let recentlyDeletedDays: TimeInterval = 30
 
+/// Days Recently Deleted still keeps an entry before it goes for good; `days`: Store.deletedDays.
+func daysLeftCount(_ e: Entry, days: TimeInterval, now: Date = Date()) -> Int {
+    guard let d = e.deleted else { return 0 }
+    return max(1, min(Int(days), Int(ceil((d.timeIntervalSince1970 + days * 86400 - now.timeIntervalSince1970) / 86400))))
+}
+
 final class Store {
     let dir: URL
     private var db: OpaquePointer?
@@ -447,7 +453,7 @@ final class Store {
         return r.file.flatMap { try? Data(contentsOf: dir.appendingPathComponent($0)) }
     }
 
-    /// Into Recently Deleted (kept 30 days); nothing is removed from disk yet, so ⌘Z only clears the date.
+    /// Into Recently Deleted (deletedDays); nothing is removed from disk yet, so ⌘Z only clears the date.
     @discardableResult
     func delete(_ ids: [Int64], at date: Date = Date()) -> Bool {
         let ok = change { for id in ids { run("UPDATE entries SET deleted = ? WHERE id = ?", [date.timeIntervalSince1970, id]) } }
@@ -475,7 +481,7 @@ final class Store {
     }
 
     /// Removes for good what Recently Deleted has kept 30 days and what of the history is older than the keep-history
-    /// setting (a deleted entry has its 30 days whatever its age: that is what its label says), then every image or blob file no row names any more. Run at launch and every hour.
+    /// setting (a deleted entry counts from its deletion, whatever its age: that is what its label says), then every image or blob file no row names any more. Run at launch and every hour.
     /// True when entries went, which a window on screen still shows.
     @discardableResult
     func purge(now: Date = Date()) -> Bool {
@@ -487,6 +493,7 @@ final class Store {
         guard let kept = queryAll("SELECT value FROM settings WHERE key = 'keep'", [], { colText($0, 0) }) else { return sqlite3_total_changes(db) != before }
         if let s = (kept.first.flatMap { $0.flatMap(Keep.init) } ?? .days30).seconds {
             run("DELETE FROM entries WHERE deleted IS NULL AND copied < ?", [t - s])
+            run("DELETE FROM entries WHERE deleted IS NOT NULL AND deleted < ?", [t - s])   // deletedDays
         }
         let went = sqlite3_total_changes(db) != before
         // A link's icon (thumb) and page picture are files no representation names: the entry itself does.
@@ -541,7 +548,8 @@ final class Store {
     /// What a shorter keep period lets go, after the question that says «immediately»: as thoroughly as Delete Immediately.
     func eraseOlder(than k: Keep, now: Date = Date()) {
         guard let s = k.seconds else { return }
-        let ids = query("SELECT id FROM entries WHERE deleted IS NULL AND copied < ?", [now.timeIntervalSince1970 - s], { int($0, 0) })
+        let t = now.timeIntervalSince1970 - s
+        let ids = query("SELECT id FROM entries WHERE COALESCE(deleted, copied) < ?", [t], { int($0, 0) })
         if !ids.isEmpty, delete(ids, at: now) { erase(ids) }
     }
 
@@ -567,6 +575,20 @@ final class Store {
             var reps = [Rep(type: NSPasteboard.PasteboardType.string.rawValue, data: Data(plain.utf8))]
             if let rtf { reps.append(Rep(type: NSPasteboard.PasteboardType.rtf.rawValue, data: rtf)) }
             for r in reps { run("INSERT INTO reps(entry, item, type, data, file) VALUES (?,?,?,?,?)", [id, 0, r.type, r.data, nil]) }
+            refresh(id, from: self.reps(id), old: old)
+        }
+    }
+
+    /// A picture written in with Open With takes the place of the one copied, kept once as an edited text's original is.
+    func editPicture(_ id: Int64, item: Int, png: Data) -> Bool {
+        guard let old = entry(id) else { return false }
+        let name = "images/" + sha(png) + ".png", u = dir.appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: u.path) || writeFile(png, to: u) else { return false }
+        return change {
+            if !hasOriginal(id) { run("INSERT INTO originals SELECT entry, item, type, data, file FROM reps WHERE entry = ?", [id]) }
+            // Its picture alone: words copied beside the old one may no longer be what it shows.
+            run("DELETE FROM reps WHERE entry = ? AND item = ?", [id, item])
+            run("INSERT INTO reps(entry, item, type, data, file) VALUES (?,?,?,NULL,?)", [id, item, NSPasteboard.PasteboardType.png.rawValue, name])
             refresh(id, from: self.reps(id), old: old)
         }
     }
@@ -597,14 +619,19 @@ final class Store {
             [e.kind.rawValue, e.title, e.text, e.bytes, e.digest, e.url, e.picture, e.key, e.charCount, id])
         run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)", [id, Data(fold(e.searchable(shownTitle(e))))])
         if e.kind == .link { run("UPDATE entries SET thumb = ? WHERE id = ?", [e.thumb, id]) }
+        if e.kind == .image { run("UPDATE entries SET thumb = ?, width = ?, height = ? WHERE id = ?", [e.thumb, e.width, e.height, id]) }
     }
 
     // MARK: settings
 
-    /// Entries of the history that a shorter keep period would remove for good (Recently Deleted keeps its own 30 days).
+    /// How long Recently Deleted keeps an entry: 30 days, but no longer than the history itself. With Keep History at 1 Day
+    /// what a person deleted by hand stayed thirty times longer than what they had left alone.
+    var deletedDays: TimeInterval { min(recentlyDeletedDays, keep.seconds.map { $0 / 86400 } ?? recentlyDeletedDays) }
+
+    /// Entries, those in Recently Deleted too, that a shorter keep period would remove for good.
     func olderThan(_ k: Keep, now: Date = Date()) -> Int {
         guard let s = k.seconds else { return 0 }
-        return query("SELECT COUNT(*) FROM entries WHERE deleted IS NULL AND copied < ?", [now.timeIntervalSince1970 - s], { int($0, 0) }).first.map(Int.init) ?? 0
+        return query("SELECT COUNT(*) FROM entries WHERE COALESCE(deleted, copied) < ?", [now.timeIntervalSince1970 - s], { int($0, 0) }).first.map(Int.init) ?? 0
     }
 
     var keep: Keep {

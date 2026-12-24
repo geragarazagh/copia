@@ -521,6 +521,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
 
     @objc func copy(_ sender: Any?) {
         guard pane != .deleted, !order.isEmpty else { return }
+        guard !Copia.gone(picked, store: store) else { flashStatus(L("The file is not there any more")); return }
         let r = Copia.write(picked.map { ($0, store.reps($0.id)) }, store: store, to: pasteboard)
         monitor?.ownCount = r.count
         copied(order, false)
@@ -532,6 +533,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     /// Not named paste(_:): that is Edit > Paste (⌘V), which reached this window and pasted into another app.
     @objc func pasteIntoApp(_ sender: Any?) {
         guard pane != .deleted, !order.isEmpty else { return }
+        guard !Copia.gone(picked, store: store) else { flashStatus(L("The file is not there any more")); return }
         let own = Copia.write(picked.map { ($0, store.reps($0.id)) }, store: store, to: pasteboard).count; monitor?.ownCount = own
         lastPasted = (order, false)
         used()
@@ -596,6 +598,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         switch a {
         case .paste, .copy:
             guard pane != .deleted, !order.isEmpty else { return false }
+            if Copia.gone(picked, store: store) { copy(nil); return true }   // it says so
             copy(nil)
             flashStatus(String(format: L("Copied: %@"), counted(order.count, "object|objects")))
         case .pastePlain:
@@ -635,7 +638,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         guard !ids.isEmpty else { return }
         if pane == .deleted { deleteImmediately(sender); return }
         let next = nextAfter(ids)
-        guard store.delete(ids) else { return }
+        guard store.delete(ids) else { flashStatus(L("Nothing was deleted: the history could not be written")); return }
         order = []   // a second ⌘⌫ while they fade had the same ones again, and left an empty step for ⌘Z
         undoStep(ids, L("Delete"), deleted: true)
         // The deleted items fade (150 ms, the system's ease), then the rest close up in one frame; the status bar says
@@ -672,7 +675,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     /// often as asked: Put Back is taken back too, and a redone Delete can be undone again.
     private func undoStep(_ ids: [Int64], _ name: String, deleted: Bool) {
         appUndo.registerUndo(withTarget: self) { c in
-            if deleted { c.store.undelete(ids) } else { guard c.store.delete(ids) else { return } }
+            guard deleted ? c.store.undelete(ids) : c.store.delete(ids) else { return }
             c.undoStep(ids, name, deleted: !deleted)
             // HIG, Undo: show what came back, in the list it came back to.
             if deleted == (c.pane != .deleted) { c.order = ids } else { c.order.removeAll { ids.contains($0) } }
@@ -695,7 +698,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     @objc func putBack(_ sender: Any?) {
         let ids = order
         guard pane == .deleted, !ids.isEmpty else { return }
-        store.undelete(ids)
+        guard store.undelete(ids) else { flashStatus(L("Nothing was put back: the history could not be written")); return }
         undoStep(ids, L("Put Back"), deleted: false)
         order = []
         reload()
@@ -712,7 +715,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         a.addButton(withTitle: L("Cancel"))
         a.beginSheetModal(for: w) { r in
             guard r == .alertFirstButtonReturn else { return }
-            self.store.erase(ids)
+            guard self.store.erase(ids) else { self.flashStatus(L("Nothing was deleted: the history could not be written")); return }
             self.store.purge()
             self.order = []
             self.reload()
@@ -731,7 +734,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         a.beginSheetModal(for: w) { r in
             guard r == .alertFirstButtonReturn else { return }
             let ids = self.store.entries().map(\.id)
-            guard self.store.delete(ids) else { return }
+            guard self.store.delete(ids) else { self.flashStatus(L("Nothing was deleted: the history could not be written")); return }
             self.undoStep(ids, L("Clear"), deleted: true)
             self.reload()
             self.panelReload()
@@ -827,7 +830,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
             add(L("Delete Immediately…"), #selector(deleteImmediately(_:)), "\u{8}")
             return m
         }
-        return makeItemMenu(picked, target: self, verbs: Self.verbs, keys: store.keys, openWith: openWithMenu(), store: store)
+        return makeItemMenu(picked, target: self, verbs: Self.verbs, keys: store.keys, openWith: openWithMenu(), store: store, pastes: false)
     }
 
     static let verbs = ItemVerbs(paste: #selector(pasteIntoApp(_:)), pastePlain: #selector(pastePlainIntoApp(_:)), copy: #selector(copy(_:)),
@@ -939,7 +942,13 @@ final class BrowserWindow: NSWindow, QLPreviewPanelDataSource, QLPreviewPanelDel
         panel.delegate = self
         refreshPreviewItems()
     }
-    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) { panel.dataSource = nil; panel.delegate = nil }
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        panel.dataSource = nil; panel.delegate = nil
+        // A password's text was made a file only to be looked at: it goes with the look, not a day later.
+        for id in concealed { for u in files.removeValue(forKey: id)?.urls ?? [] where u.path.contains("/paste/\(id)_") { try? FileManager.default.removeItem(at: u.deletingLastPathComponent()) } }
+        concealed = []
+    }
+    private var concealed: Set<Int64> = []
 
     /// What Quick Look shows: the picked items in pick order, each as a real file (a text as a .txt or .rtf, made in
     /// paste/, which lives 24 h); the one under the cursor first when it is picked.
@@ -949,6 +958,7 @@ final class BrowserWindow: NSWindow, QLPreviewPanelDataSource, QLPreviewPanelDel
         for e in o.picked {
             var urls = files[e.id].flatMap { $0.digest == e.digest && $0.urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) } ? $0.urls : nil }
             if urls == nil { urls = entryFiles(e, store: o.store, forOpening: true); files[e.id] = (e.digest, urls!) }
+            if e.concealed { concealed.insert(e.id) }
             previewURLs += urls!
             previewIDs += urls!.map { _ in e.id }
         }

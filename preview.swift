@@ -46,6 +46,25 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private let revert = NSButton(title: L("Revert to Original"), target: nil, action: nil)
     private let ticker = Ticker()
     private var edited = false
+    /// The text as it was shown. A letter typed and taken back is no edit: it cost a page's text its HTML and styles.
+    private var loaded: NSAttributedString?
+    private var changed: Bool {
+        guard edited, let ts = textView?.textStorage, let loaded else { return edited }
+        return ts.length != loaded.length || ts.string != loaded.string || Self.styles(ts) != Self.styles(loaded)
+    }
+    /// Where the words are bold or italic: all that is styled here. The other attributes AppKit settles by itself as it draws.
+    private static func styles(_ s: NSAttributedString) -> [NSRange] {
+        var out: [NSRange] = []
+        for t: NSFontDescriptor.SymbolicTraits in [.bold, .italic] {
+            var run = NSRange(location: 0, length: 0)
+            s.enumerateAttribute(.font, in: NSRange(location: 0, length: s.length)) { v, r, _ in
+                guard (v as? NSFont)?.fontDescriptor.symbolicTraits.contains(t) == true else { return }
+                if run.length > 0, NSMaxRange(run) == r.location { run.length += r.length } else { out.append(run); run = r }
+            }
+            out.append(run)
+        }
+        return out
+    }
     private(set) var finalRect = NSRect.zero   // in the window
     /// Off-screen renders: the preview drawn into a given view instead of a window of its own.
     var host: NSView?
@@ -335,6 +354,8 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         guard let e = entry else { return 300 }
         if let c = card { return max(140, min(560, c.frame.height + 2 * Self.cardInset + previewFooter)) }
         if let tv = textView, let lm = tv.layoutManager, let tc = tv.textContainer {
+            // Longer than the preview is tall whatever it says; laying out megabytes to learn that held the app.
+            if tv.textStorage?.length ?? 0 > 50_000 { return 560 }
             lm.ensureLayout(for: tc)
             let used = lm.usedRect(for: tc).height + 2 * tv.textContainerInset.height
             return max(140, min(560, used + 24 + previewFooter))
@@ -355,6 +376,7 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private func load(_ e: Entry) {
         entry = e
         edited = false
+        longCounts = []; countAsked += 1
         releaseQuickLook()   // first, while Quick Look's view is still in its window
         releasePlayer()
         videoFrame = nil
@@ -380,6 +402,7 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
             tv.usesAdaptiveColorMappingForDarkAppearance = true
             tv.font = .systemFont(ofSize: 15)
             tv.textStorage?.setAttributedString(attributed(e))
+            loaded = tv.textStorage.map(NSAttributedString.init(attributedString:))
             tv.delegate = self
             sv.frame = NSRect(x: 0, y: 0, width: size.width, height: size.height - previewFooter)
             tv.frame.size.width = sv.contentSize.width
@@ -453,10 +476,34 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
 
     /// «2 КБ · 1 162 символа · 180 слов · 3 строки · ≈ 420 токенов», live while editing; an image: its kind,
     /// size, pixels and ≈tokens.
-    func updateFacts() {
+    func updateFacts() { updateFacts(counting: true) }
+
+    /// A text this long is counted off the main thread, once the typing pauses: counted here it held every key for a second.
+    private static let long = 100_000
+    private var longCounts: [String] = []
+    private var countAsked = 0
+    private func countLater(_ t: String) {
+        countAsked += 1
+        let mine = countAsked
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard self?.countAsked == mine else { return }
+            let c = TextStats.count(t), lines = t.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
+            DispatchQueue.main.async {
+                guard let self, self.countAsked == mine else { return }
+                self.longCounts = [counted(c.chars, "character|characters"), counted(c.words, "word|words"), counted(lines, "line|lines"),
+                                   "≈\u{00A0}" + counted(roundTokensUp(c.tokens), "token|tokens")]
+                self.updateFacts(counting: false)
+            }
+        }
+    }
+
+    private func updateFacts(counting: Bool) {
         guard let e = entry else { return }
         var parts: [String] = []
-        if let tv = textView {
+        if let tv = textView, tv.textStorage?.length ?? 0 > Self.long {
+            if counting { countLater(tv.string) }
+            parts = [sizeText(tv.string.utf8.count)] + longCounts
+        } else if let tv = textView {
             let t = tv.string
             let lines = t.isEmpty ? 0 : t.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count   // «\r\n» is one character
             parts = [sizeText(t.utf8.count), counted(t.count, "character|characters"), counted(wordCount(t), "word|words"),
@@ -469,7 +516,7 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         }
         if let h = e.page.flatMap(URL.init(string:))?.host { parts.append(h) }   // the site it was copied from
         facts.stringValue = parts.joined(separator: "  ·  ")
-        revert.isHidden = !(edited || store.hasOriginal(e.id))
+        revert.isHidden = !(changed || store.hasOriginal(e.id))
         layoutContent()
     }
 
@@ -482,7 +529,7 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
 
     /// Saves an edited text into the entry (the list shows it at once).
     func save() {
-        guard edited, let e = entry, let tv = textView, let ts = tv.textStorage else { return }
+        guard changed, let e = entry, let tv = textView, let ts = tv.textStorage else { return }
         let styled = hasStyle(ts) || store.reps(e.id).first?.contains { $0.type == NSPasteboard.PasteboardType.rtf.rawValue } == true
         let rtf = styled ? ts.rtf(from: NSRange(location: 0, length: ts.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]) : nil
         guard store.edit(e.id, plain: tv.string, rtf: rtf) else {
@@ -490,6 +537,7 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
             return
         }
         edited = false
+        loaded = NSAttributedString(attributedString: ts)
         entry = store.entry(e.id)
         Thumbs.shared.forget(e.id)
         panel?.reload()
@@ -511,7 +559,9 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         panel?.reload()
         if let fresh = store.entry(e.id) {
             entry = fresh
+            if textView == nil { load(fresh); return }   // a picture
             textView?.textStorage?.setAttributedString(attributed(fresh))
+            loaded = textView?.textStorage.map(NSAttributedString.init(attributedString:))
             updateFacts()
         }
     }

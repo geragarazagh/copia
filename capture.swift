@@ -52,6 +52,20 @@ final class Monitor {
 
     func stop() { timer?.invalidate(); timer = nil }
 
+    /// At quit: the copy nobody has in hand yet, read now, in at most a second (another app promised its data and may never
+    /// give it). Copied and quit within a moment, it was in no history, and an open queue wrote over it.
+    func lastCopy() -> Snapshot? {
+        stop()
+        guard unread, !denied else { return nil }
+        let count = pb.changeCount, pb = pb, front = frontApp()
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var got: ReadResult = .empty
+        queue.async { got = Monitor.read(pb, count: count); done.signal() }
+        guard done.wait(timeout: .now() + 1) == .success, case .copy(var s) = got else { return nil }
+        if s.source == nil { s.source = front }
+        return s
+    }
+
     func poll() {
         let c = pb.changeCount
         guard c != lastCount else { return }

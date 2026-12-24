@@ -150,7 +150,7 @@ func nightTests() {
     // The queue: a copy not read yet is not written over; a deleted item is passed over; the same picture is made once.
     let q = PasteQueue(store: s, pasteboard: pb), m = Monitor(pb)
     var hold = false
-    q.monitor = m; q.cmdDown = { false }; q.sinceKey = { 100 }; q.sinceFlags = { 100 }; q.sinceClick = { 100 }
+    q.monitor = m; q.cmdDown = { false }; q.sinceKey = { 100 }; q.sinceFlags = { 100 }; q.sinceClick = { 100 }; q.switched = { false }
     m.settled = { q.clipboardRead() }
     m.onCopy = { _ in hold = true }
     m.poll(); _ = wait(0.3) { !m.unread }
@@ -198,6 +198,95 @@ func nightTests() {
     s.eraseOlder(than: .days7)
     check(s.entry(aged) == nil && s.entry(other) != nil && files("images").count == had - 1, "a shorter Keep History erases as thoroughly, and only what is older")
     pb.releaseGlobally()
+}
+
+/// The roasts of 2026-12-23 and 24: each check failed on the code before it.
+func dayTests() {
+    let d = tmpDir("day"), fm = FileManager.default, day = 86400.0
+    defer { try? fm.removeItem(at: d) }
+    let s = try! Store(dir: d)
+    func put(_ snap: Snapshot, at: Date = Date()) -> Int64 { let (e, it) = prepare(snap, dir: d, at: at)!; return s.add(e, it) }
+    let pb = NSPasteboard(name: .init("copia-day-\(getpid())"))
+    defer { pb.releaseGlobally() }
+
+    // Deleted by hand it stays no longer than the history itself.
+    let now = Date(), byHand = put(textSnap("deleted by hand"))
+    s.delete([byHand], at: now.addingTimeInterval(-2 * day))
+    check(s.olderThan(.day1) == 1 && s.olderThan(.days7) == 0, "a shorter period counts what is in Recently Deleted")
+    s.purge(); check(s.entry(byHand) != nil, "30 days: still there")
+    s.keep = .day1
+    check(daysLeftCount(s.entry(byHand)!, days: s.deletedDays) == 1, "its label says a day, not 28")
+    s.purge(); check(s.entry(byHand) == nil, "1 Day: gone from Recently Deleted too")
+    s.keep = .days30
+
+    // Saved in another app after Open With: the entry has it, and Revert to Original brings the copy back.
+    func age(_ u: URL) {   // opened an hour ago, saved now
+        try! fm.setAttributes([.creationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: u.deletingLastPathComponent().path)
+    }
+    let page = Snapshot(items: [[Rep(type: str, data: Data("as copied".utf8)), Rep(type: html, data: Data("<b>as copied</b>".utf8))]], source: "com.apple.Safari")
+    let t = put(page), f = entryFiles(s.entry(t)!, store: s, forOpening: true, toEdit: true)[0]
+    check(OpenWith.takeBack(s, now: Date(timeIntervalSinceNow: 2)).isEmpty, "opened and not saved: nothing changes")
+    try! Data("written in TextEdit".utf8).write(to: f, options: .atomic); age(f)
+    check(OpenWith.takeBack(s, now: Date(timeIntervalSinceNow: 2)) == [t] && s.entry(t)!.text == "written in TextEdit" && s.hasOriginal(t), "a saved text is the entry's (\(s.entry(t)!.text))")
+    check(OpenWith.takeBack(s, now: Date(timeIntervalSinceNow: 2)).isEmpty, "taken once")
+    Copia.cleanPasteFolder(s, all: true); check(fm.fileExists(atPath: f.path), "open in another app: a launch leaves its file")
+    try! Data("and again".utf8).write(to: f); age(f)
+    check(OpenWith.takeBack(s, now: Date(timeIntervalSinceNow: 2)) == [t] && s.entry(t)!.text == "and again", "its next save too")
+    check(s.revert(t) && s.entry(t)!.text == "as copied" && s.reps(t)[0].contains { $0.type == html }, "Revert to Original: the first copy")
+    let pic = put(imageSnap(testImage("P", (0.1, 0.5, 0.2)))), pf = entryFiles(s.entry(pic)!, store: s, toEdit: true)[0], thumb = s.entry(pic)!.thumb
+    try! testImage("Q", (0.5, 0.1, 0.2), w: 300, h: 200).write(to: pf); age(pf)
+    check(OpenWith.takeBack(s, now: Date(timeIntervalSinceNow: 2)) == [pic] && s.entry(pic)!.width == 300 && s.entry(pic)!.thumb != thumb, "a saved picture is the entry's")
+    s.purge(now: Date(timeIntervalSinceNow: 3600))
+    check(s.revert(pic) && s.entry(pic)!.width == 400 && s.entry(pic)!.thumb == thumb && fm.fileExists(atPath: d.appendingPathComponent(thumb!).path), "and back")
+
+    // A letter typed in the preview and taken back is no edit.
+    let p = PreviewController(store: s)
+    p.host = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 900))
+    p.open(s.entry(t)!, from: .zero, panelRect: NSRect(x: 100, y: 100, width: 640, height: 500), screen: NSRect(x: 0, y: 0, width: 900, height: 900))
+    let tv = p.textForTest!
+    tv.setSelectedRange(NSRange(location: 0, length: 0)); tv.insertText("x", replacementRange: tv.selectedRange()); tv.deleteBackward(nil)
+    check(!p.revertShown, "typed and taken back: nothing to revert"); p.save()
+    check(!s.hasOriginal(t) && s.reps(t)[0].contains { $0.type == html }, "and the copy keeps its HTML")
+    tv.insertText("x", replacementRange: NSRange(location: 0, length: 0)); p.save()
+    check(s.entry(t)!.text == "xas copied", "a real edit is kept")
+    p.dismiss()
+    // A text of megabytes opens in a moment.
+    let big = put(textSnap(String(repeating: "word and word again\n", count: 200_000)))
+    let t0 = Date()
+    p.open(s.entry(big)!, from: .zero, panelRect: NSRect(x: 100, y: 100, width: 640, height: 500), screen: NSRect(x: 0, y: 0, width: 900, height: 900))
+    let took = Date().timeIntervalSince(t0); p.dismiss()
+    check(took < 0.8, "a 4 MB text opens without holding the app (\(took) s)")
+
+    // Every file of the pick is gone, or its picture: said, and the clipboard keeps what it had.
+    let lost = put(Snapshot(items: [[Rep(type: furl, data: Data("file:///nowhere/at-all.txt".utf8))]], source: "com.apple.finder"))
+    let faded = put(imageSnap(testImage("F", (0.9, 0.5, 0.2)))); try! fm.removeItem(at: d.appendingPathComponent(s.entry(faded)!.thumb!))
+    let pc = PanelController(store: s, monitor: nil, onScreen: false); pc.pasteboard = pb
+    for id in [lost, faded] {
+        pb.clearContents(); pb.setString("mine", forType: .string)
+        pc.reload(); pc.sel.click(id); pc.selectionChanged(); pc.pasteSelection(plain: false)
+        check(pb.string(forType: .string) == "mine" && pc.noteShown != nil, "nothing to paste: said, the clipboard untouched (\(id == lost ? "file" : "picture"))")
+    }
+    Copia.write([faded, pic].map { (s.entry($0)!, s.reps($0)) }, store: s, to: pb)
+    check(pb.pasteboardItems?.count == 1 && Copia.filesOnClipboard(pb).allSatisfy { fm.fileExists(atPath: $0.path) }, "beside another, a lost picture is left out")
+    check(pc.windowWillReturnFieldEditor(NSWindow(), to: pc.view.field) is SearchEditor, "Paste by the right button in the search goes as ⌘V does")
+
+    // An app that reads the clipboard as it comes to the front by ⌘Tab, or by a click, pastes nothing.
+    let one = put(textSnap("queue one")), two = put(textSnap("queue two"))
+    let q = PasteQueue(store: s, pasteboard: pb)
+    var v = false, sw = true
+    q.cmdDown = { true }; q.vDown = { v }; q.switched = { sw }; q.sinceKey = { 0.001 }; q.sinceFlags = { 0.001 }; q.sinceClick = { 0.001 }
+    q.open(); q.add([one, two])
+    _ = pb.string(forType: .string); _ = wait(0.3) { false }
+    check(q.left == 2, "⌘Tab into an app that looks: nothing used up (\(q.left))")
+    v = true
+    check(pb.string(forType: .string) == "queue one", "then ⌘V pastes the first"); _ = wait(0.3) { false }
+    sw = false; check(q.left == 1 && pb.string(forType: .string) == "queue two", "and the second follows"); _ = wait(0.3) { false }
+    q.close()
+
+    // Copied and quit at once.
+    let m = Monitor(pb)
+    pb.clearContents(); pb.setString("copied, then quit", forType: .string)
+    check(m.lastCopy().flatMap { prepare($0, dir: d) }?.0.text == "copied, then quit", "the copy nobody has read is read at quit")
 }
 
 // MARK: unit
@@ -350,6 +439,7 @@ func unit() {
         try? FileManager.default.removeItem(at: d)
     }
     nightTests()
+    dayTests()
     // The paste folder: older than a day goes, the rest stays; at launch everything goes.
     let pdir = tmpDir("paste")
     let ps = try! Store(dir: pdir)
@@ -389,8 +479,8 @@ func queueTests() {
     let q = PasteQueue(store: st, pasteboard: pb)
     var key = 100.0   // seconds since the last key press, as CGEventSource would say
     q.sinceKey = { key }
-    q.sinceClick = { 100 }
-    q.sinceFlags = { 100 }
+    q.sinceClick = { 100 }; q.switched = { false }
+    q.sinceFlags = { 100 }; q.switched = { false }
     var cmd = false   // ⌘ held now
     q.cmdDown = { cmd }
     var events: [String] = []

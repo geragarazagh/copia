@@ -16,6 +16,7 @@ Local macOS clipboard manager in plain Swift + AppKit + SQLite WAL (`~/.local/sh
 - `panel.swift`, `place.swift`, `rows.swift`, `preview.swift`, `motion.swift` — Spotlight-style `⌥⌘C` panel, 15 Grids-aligned places with soft-magnet drag, search in SQLite (`instr()` over folded text in `search_text` and `picture_text`), Quick Look/editable preview.
 - `queue.swift`, `deck.swift`, `drag.swift`, `shelf.swift` — `⌃⌥C` Paste Queue floating deck with zero-Accessibility promised-data sequential `⌘V`. Its key with rows picked in the panel or the big window puts them in by their numbers (`App.queueKey`, `queueOrder` in `selection.swift`).
 - `layouts.swift` — a search that finds nothing is read again on the other keyboard layouts turned on («ghbdtn» finds «привет»); `Store.find`.
+- `openwith.swift` — what a person saves in another app after Open With goes back into the entry, as an edit does (`paste/<id>_open-…`).
 - `browser.swift`, `views.swift`, `settings.swift`, `keys.swift` — Finder-style big window (`⌘,`) and Settings pane.
 
 ## Build & Test

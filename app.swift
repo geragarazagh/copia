@@ -78,6 +78,7 @@ final class App: NSObject, NSApplicationDelegate {
             FileHandle.standardError.write(Data("No display \(trialDisplay!): not opening anything\n".utf8))
             exit(3)
         }
+        OpenWith.takeBack(store)
         Copia.cleanPasteFolder(store, all: true, held: trial ? [] : Copia.filesOnClipboard())
         store.purge()
         panel = PanelController(store: store, monitor: monitor)
@@ -131,29 +132,13 @@ final class App: NSObject, NSApplicationDelegate {
                                                           queue: .main) { [weak self] n in
             let id = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
             if id != Bundle.main.bundleIdentifier { self?.lastOtherApp = id }
+            self?.takeBack()   // the app saved in was left
         }
         monitor.frontApp = { [weak self] in
             let f = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
             return f == Bundle.main.bundleIdentifier ? self?.lastOtherApp : f
         }
-        monitor.onCopy = { [weak self] snap in
-            guard let self else { return }
-            let dir = store.dir
-            prepQueue.async {   // images become PNG files here, off the main thread
-                let made = prepare(snap, dir: dir)
-                DispatchQueue.main.async {
-                    // Nothing in it, or its picture could not be written; not stored (Store.add): a full disk, mostly.
-                    guard let (e, items) = made else { self.panel.notKept = snap.items.contains { !$0.isEmpty }; return }
-                    let id = self.store.add(e, items)
-                    self.panel.notKept = id == 0
-                    guard id != 0 else { return }
-                    self.queue.add([id])
-                    if e.kind == .link, let saved = self.store.entry(id) { SiteIcons.shared.want(saved) }
-                    PictureText.shared.want(id, kind: e.kind)
-                    self.reloadSoon()
-                }
-            }
-        }
+        monitor.onCopy = { [weak self] in self?.prepareCopy($0) }
         // A link's icon fetched after its copy (icons.swift): never in a trial, which must not reach the network.
         if !trial {
             SiteIcons.shared.store = store
@@ -175,7 +160,11 @@ final class App: NSObject, NSApplicationDelegate {
         listenForCLI()
         if trial { listenForTrialMouse() }
 
-        hotKeyAction = { [weak self] in self?.panel.toggle() }
+        hotKeyAction = { [weak self] in
+            guard let self else { return }
+            if !self.panel.isVisible { OpenWith.takeBack(self.store).forEach(Thumbs.shared.forget) }   // saved, and the editor still in front
+            self.panel.toggle()
+        }
         queueKeyAction = { [weak self] in self?.queueKey() }
         if !trial { registerHotKey() }
         if CommandLine.arguments.contains("--show") { panel.show() }
@@ -209,10 +198,49 @@ final class App: NSObject, NSApplicationDelegate {
         housekeeping = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
             guard let self else { return }
             // A window left open showed what the purge had taken, and copying it emptied the clipboard.
+            takeBack()
             if store.purge() { reloadSoon(); queue.checkNext() }
             // An open queue's own promise is not read: reading it counts as a paste.
             Copia.cleanPasteFolder(store, all: false, held: queue.isOpen ? queue.promisedFiles : Copia.filesOnClipboard())
         }
+    }
+
+    /// A copy read off the clipboard: made ready off the main thread (images become PNG files there), then stored on it.
+    private func prepareCopy(_ snap: Snapshot) {
+        let dir = store.dir
+        prepQueue.async {
+            let made = prepare(snap, dir: dir)
+            self.readyLock.lock(); self.ready.append((snap, made)); self.readyLock.unlock()
+            DispatchQueue.main.async { self.storeReady() }
+        }
+    }
+    private let readyLock = NSLock()
+    private var ready: [(Snapshot, (Entry, [[Rep]])?)] = []
+
+    private func storeReady() {
+        readyLock.lock(); let some = ready; ready = []; readyLock.unlock()
+        for (snap, made) in some {
+            // Nothing in it, or its picture could not be written; not stored (Store.add): a full disk, mostly.
+            guard let (e, items) = made else { panel.notKept = snap.items.contains { !$0.isEmpty }; continue }
+            let id = store.add(e, items)
+            panel.notKept = id == 0
+            guard id != 0 else { continue }
+            queue.add([id])
+            if e.kind == .link, let saved = store.entry(id) { SiteIcons.shared.want(saved) }
+            PictureText.shared.want(id, kind: e.kind)
+            reloadSoon()
+        }
+    }
+
+    /// What was saved in another app after Open With (openwith.swift).
+    private func takeBack() {
+        let changed = OpenWith.takeBack(store)
+        guard !changed.isEmpty else { return }
+        for id in changed {
+            Thumbs.shared.forget(id)
+            if let e = store.entry(id) { PictureText.shared.want(id, kind: e.kind) }
+        }
+        reloadSoon()
     }
 
     /// One reload for a run of changes: each reload reads every entry, its whole text too, so a storm of 60 copies a
@@ -258,6 +286,13 @@ final class App: NSObject, NSApplicationDelegate {
             return
         }
         store.setSetting("asked.paste", "1")
+        // From the run loop, not from the main queue this is called on: the queue stands still while its block runs, so every
+        // copy made with the question on screen waited for the answer, and one written over meanwhile was lost.
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in self?.askToPaste() }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+    }
+
+    private func askToPaste() {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = L("Allow Copia to paste for you?")
@@ -285,6 +320,12 @@ final class App: NSObject, NSApplicationDelegate {
         panel.preview.save()   // a text being edited in the preview (⌘Q there quits through the main menu)
         panel.preview.closeWarm()
         browser.saveLayout()
+        // Copies on their way into the history: the one on the clipboard, and those being made ready.
+        if !trial, let s = monitor.lastCopy() { prepareCopy(s) }
+        let made = DispatchSemaphore(value: 0)
+        prepQueue.async { made.signal() }
+        _ = made.wait(timeout: .now() + 3)
+        storeReady()
         queue.close()   // a promise dies with the app: what waits on the clipboard is written out as ordinary data
     }
 
@@ -444,6 +485,7 @@ final class App: NSObject, NSApplicationDelegate {
                 guard !t.isEmpty else { return "error: no plain text to paste" }
                 let own = Copia.writePlain(t, concealed: picked.contains(where: \.concealed)); monitor.ownCount = own
             } else {
+                guard !Copia.gone(picked, store: store) else { return "error: the file is not there any more" }
                 let own = Copia.write(picked.map { ($0, store.reps($0.id)) }, store: store).count; monitor.ownCount = own
             }
             store.touch(picked.map(\.id))

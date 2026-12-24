@@ -119,6 +119,11 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     var query: String { view.field.stringValue }
+
+    /// Paste in the search field's right-click menu goes the way ⌘V goes (SearchEditor, browser.swift): AppKit's own let a text
+    /// with many direction marks bring the app down.
+    private lazy var searchEditor: SearchEditor = { let e = SearchEditor(); e.isFieldEditor = true; return e }()
+    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? { client as? NSTextField === view.field ? searchEditor : nil }
     var isVisible: Bool { window?.isVisible == true && !hiding }
 
     // MARK: data
@@ -418,6 +423,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         settlePicks()
         let picked = entries(sel.order)
         guard !picked.isEmpty else { return }
+        guard !Copia.gone(picked, store: store) else { note(L("The file is not there any more")); return }
         let r = Copia.write(picked.map { ($0, store.reps($0.id)) }, store: store, to: pasteboard)
         monitor?.ownCount = r.count
         used(picked.map(\.id))
@@ -440,6 +446,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             guard !t.isEmpty else { noteNoText(picked); return }
             let own = Copia.writePlain(t, concealed: picked.contains(where: \.concealed), to: pasteboard); monitor?.ownCount = own
         } else {
+            guard !Copia.gone(picked, store: store) else { note(L("The file is not there any more")); return }
             let own = Copia.write(picked.map { ($0, store.reps($0.id)) }, store: store, to: pasteboard).count; monitor?.ownCount = own
         }
         used(picked.map(\.id))
@@ -575,7 +582,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// ⌘Z: the last deletion comes back in place, picked as it was.
     func undoDelete() -> Bool {
         guard let (ids, before) = undo.popLast() else { return false }
-        store.undelete(ids)
+        guard store.undelete(ids) else { undo.append((ids, before)); note(L("Nothing was put back: the history could not be written")); return false }
         sel = before
         animateNext = true
         reload()

@@ -494,8 +494,9 @@ final class IconItem: NSCollectionViewItem {
         found = f
         picture.image = Thumbs.shared.thumb(e, store: store, side: (s / 16).rounded(.up) * 16)
         name.stringValue = shownTitle(e)
+        hush(name, in: view, e)
         // In Recently Deleted each item says how long it stays, as Photos and Notes count the days down there.
-        meta.stringValue = deleted ? daysLeft(e) : metaFacts(e, short: true)
+        meta.stringValue = deleted ? daysLeft(e, store) : metaFacts(e, short: true)
         update()   // first: a found line replaces the name, and the layout measures the text shown
         layout()
     }
@@ -552,13 +553,18 @@ func metaFacts(_ e: Entry, short: Bool = false) -> String {
     }
 }
 
+/// VoiceOver never reads a password manager's copy aloud, as in the panel's rows: the words are shown, not said.
+private func hush(_ words: NSView?, in holder: NSView, _ e: Entry) {
+    words?.setAccessibilityElement(!e.concealed)
+    holder.setAccessibilityLabel(e.concealed ? spokenTitle(e) : nil)
+    if e.concealed { holder.setAccessibilityElement(true) }
+}
+
 final class FlippedView: NSView { override var isFlipped: Bool { true } }
 
 /// «29 дней»: what Recently Deleted keeps of an entry before it is removed for good.
-func daysLeft(_ e: Entry, now: Date = Date()) -> String {
-    guard let d = e.deleted else { return "" }
-    let left = Int(ceil((d.timeIntervalSince1970 + recentlyDeletedDays * 86400 - now.timeIntervalSince1970) / 86400))
-    return counted(max(1, min(Int(recentlyDeletedDays), left)), "day|days")
+func daysLeft(_ e: Entry, _ store: Store) -> String {
+    e.deleted == nil ? "" : counted(daysLeftCount(e, days: store.deletedDays), "day|days")
 }
 
 final class Plate: NSView {
@@ -693,6 +699,7 @@ final class ListView: NSObject, ItemsView, NSTableViewDataSource, NSTableViewDel
             cell.icon.image = Thumbs.shared.thumb(e, store: o.store, side: 16)
             cell.textField?.stringValue = shownTitle(e).replacingOccurrences(of: "\n", with: " ")
             cell.found = o.found.line(e, store: o.store)
+            hush(cell.textField, in: cell, e)
             cell.badge.number = gridBadge(o.order.count > 1 ? o.order.firstIndex(of: e.id).map { $0 + 1 } : nil)
             cell.badge.isHidden = cell.badge.number == nil
             return cell
@@ -712,7 +719,7 @@ final class ListView: NSObject, ItemsView, NSTableViewDataSource, NSTableViewDel
         }()
         switch k {
         case .date:
-            cell.textField?.stringValue = o.pane == .deleted ? daysLeft(e) : Self.listDateFormat.string(from: e.copied)
+            cell.textField?.stringValue = o.pane == .deleted ? daysLeft(e, o.store) : Self.listDateFormat.string(from: e.copied)
         case .size: cell.textField?.stringValue = e.bytes > 0 ? sizeText(e.bytes) : "—"
         case .kind: cell.textField?.stringValue = kindName(e)
         case .app: cell.textField?.stringValue = appName(e.app)
@@ -878,6 +885,7 @@ final class GalleryView: NSObject, ItemsView, NSCollectionViewDataSource, NSColl
             tv.font = .systemFont(ofSize: 16)
             tv.textColor = .labelColor
             tv.string = e.text.isEmpty && e.hasText ? o.store.text(e.id) : e.text
+            hush(tv, in: sv, e)
             v = sv
         case .color:
             let (r, g, b) = rgb(e.title) ?? (128, 128, 128)

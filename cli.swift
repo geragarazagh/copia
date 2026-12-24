@@ -239,7 +239,7 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
       reveal ID                                            Show in Finder
       open ID [--with APP]                                 Open With (a link: Open in Browser)
       delete ID... | delete --all --yes                    into Recently Deleted (--all: Clear Clipboard History)
-      deleted [--json]                                     Recently Deleted, with the days left
+      deleted [--include-concealed] [--json]               Recently Deleted, with the days left
       restore ID... | restore --all                        Put Back
       erase ID... --yes | erase --all --yes                Delete Immediately
 
@@ -474,12 +474,15 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         print(keepName(s.keep)); exit(0)
 
     case "deleted":
-        let json = tail == ["--json"]
-        guard tail.isEmpty || json else { cliFail(misuse) }
+        let json = tail.contains("--json"), includeConcealed = tail.contains("--include-concealed")
+        guard tail.allSatisfy({ ["--json", "--include-concealed"].contains($0) }) else { cliFail(misuse) }
         let s = openCliStore(dataDir)
-        let items = s.entries(deleted: true).filter { !$0.concealed }
-        if json { cliJSON(items.map { e -> [String: Any] in var d = entryDict(e, dir: dataDir); d["daysLeft"] = daysLeftCount(e); return d }) }
-        for e in items { print("\(e.id)\t\(daysLeftCount(e))d\t\(e.kind.rawValue)\t\(cleanOneLine(e.text.isEmpty ? e.title : e.text))") }
+        let every = s.entries(deleted: true), days = s.deletedDays
+        let items = every.filter { includeConcealed || !$0.concealed }
+        // `restore --all` and `erase --all` take these too.
+        if items.count < every.count { FileHandle.standardError.write(Data("\(every.count - items.count) concealed not shown (--include-concealed).\n".utf8)) }
+        if json { cliJSON(items.map { e -> [String: Any] in var d = entryDict(e, dir: dataDir); d["daysLeft"] = daysLeftCount(e, days: days); return d }) }
+        for e in items { print("\(e.id)\t\(daysLeftCount(e, days: days))d\t\(e.kind.rawValue)\t\(cleanOneLine(e.text.isEmpty ? e.title : e.text))") }
         exit(0)
 
     case "delete", "restore", "erase":
@@ -548,7 +551,7 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         if e.kind == .link, app == nil, let u = URL(string: e.address), u.scheme != nil {
             NSWorkspace.shared.open(u, configuration: cfg) { _, err in failure = err; done.signal() }
         } else {
-            let urls = entryFiles(e, store: s, forOpening: true)
+            let urls = entryFiles(e, store: s, forOpening: true, toEdit: true)
             guard !urls.isEmpty else { cliFail("Entry \(id) has nothing to open.") }
             if let app { NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: cfg) { _, err in failure = err; done.signal() } }
             else { NSWorkspace.shared.open(urls, withApplicationAt: NSWorkspace.shared.urlForApplication(toOpen: urls[0]) ?? URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: cfg) { _, err in failure = err; done.signal() } }
@@ -686,6 +689,7 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
             if e.concealed && !includeConcealed { cliFail("Entry \(id) is concealed (pass --include-concealed to copy it).") }
             sel.append((e, s.reps(id)))
         }
+        if !plain, Copia.gone(sel.map(\.0), store: s) { cliFail("The file is not there any more.") }
         if plain {
             let text = Copia.plainText(sel.map(\.0), store: s)
             guard !text.isEmpty else { cliFail("No plain text to copy.") }
@@ -704,10 +708,4 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
     default:
         cliFail(misuse)
     }
-}
-
-/// Days Recently Deleted keeps an entry before it goes for good (as daysLeft in views.swift, as a number).
-private func daysLeftCount(_ e: Entry, now: Date = Date()) -> Int {
-    guard let d = e.deleted else { return 0 }
-    return max(1, min(Int(recentlyDeletedDays), Int(ceil((d.timeIntervalSince1970 + recentlyDeletedDays * 86400 - now.timeIntervalSince1970) / 86400))))
 }

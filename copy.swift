@@ -40,11 +40,14 @@ enum Copia {
                         // minutes later. Named readably, since Telegram shows names when sending as files. On APFS
                         // the copy is a clone: instant, no extra space.
                         let dst = folder.appendingPathComponent((images == 1 ? L("Image") : "\(L("Image")) \(k)") + ".png")
+                        guard let d = try? Data(contentsOf: src) else { continue }   // its file is gone (gone, below)
                         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                        try? FileManager.default.copyItem(at: src, to: dst)
                         let it = NSPasteboardItem()
-                        it.setString(dst.standardizedFileURL.absoluteString, forType: .fileURL)   // absolute: a relative URL writes nothing
-                        if let d = try? Data(contentsOf: src) { it.setData(d, forType: .png) }
+                        // No room on the disk for its file: the picture goes as data alone, not with the address of nothing.
+                        if (try? FileManager.default.copyItem(at: src, to: dst)) != nil {
+                            it.setString(dst.standardizedFileURL.absoluteString, forType: .fileURL)   // absolute: a relative URL writes nothing
+                        }
+                        it.setData(d, forType: .png)
                         let p = TIFFProvider(png: src)
                         it.setDataProvider(p, forTypes: [.tiff])   // made only when an app asks: a 5K screenshot is 60 MB as TIFF
                         providers.append(p)
@@ -114,6 +117,24 @@ enum Copia {
         if concealed { pb.prepareForNewContents(with: .currentHostOnly) } else { pb.clearContents() }
     }
 
+    /// Nothing is left of any of the picks: files moved or deleted since they were copied, pictures whose file is gone. A paste
+    /// of them did nothing, or left the clipboard empty, without a word. A file on another disk is not looked at: a disk
+    /// asleep or a server gone would hold the key for seconds. Only «no such file» counts, not «not allowed to look».
+    static func gone(_ es: [Entry], store: Store) -> Bool {
+        func lost(_ path: String) -> Bool { var s = stat(); return lstat(path, &s) != 0 && errno == ENOENT }
+        return !es.isEmpty && es.allSatisfy { e in
+            switch e.kind {
+            case .image:
+                let pics = OpenWith.pictureItems(store.reps(e.id))
+                return !pics.isEmpty && !e.hasText && pics.allSatisfy { lost(store.dir.appendingPathComponent($0.rep.file!).path) }
+            case .files:
+                let paths = entryFiles(e, store: store).map(\.path)
+                return !paths.isEmpty && paths.allSatisfy { !$0.hasPrefix("/Volumes/") && lost($0) }
+            default: return false
+            }
+        }
+    }
+
     static func hasOwnWords(_ reps: [Rep], store: Store) -> Bool {
         guard reps.contains(where: { [NSPasteboard.PasteboardType.html.rawValue, NSPasteboard.PasteboardType.rtf.rawValue].contains($0.type) }) else { return false }
         return reps.first { $0.type == NSPasteboard.PasteboardType.string.rawValue }.flatMap(store.data)
@@ -146,12 +167,12 @@ enum Copia {
 
     /// A new folder in paste/ for files made of an entry. Its name begins with the id, so an erased entry's files are found
     /// (cleanPasteFolder(of:)).
-    static func pasteFolder(_ store: Store, _ id: Int64) -> URL {
-        store.dir.appendingPathComponent("paste").appendingPathComponent("\(id)_\(UUID().uuidString)")
+    static func pasteFolder(_ store: Store, _ id: Int64, toEdit: Bool = false) -> URL {
+        store.dir.appendingPathComponent("paste").appendingPathComponent("\(id)_\(toEdit ? "open-" : "")\(UUID().uuidString)")
     }
 
     /// Whether somebody saved into this folder of paste/ after Copia made it: a text opened with Open With and written in.
-    private static func written(_ d: URL) -> Date? {
+    static func written(_ d: URL) -> Date? {
         let made = (try? d.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
         // 5 s: Copia's own write of a large text ends after its folder was made.
         return ((try? FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
@@ -159,8 +180,8 @@ enum Copia {
             .flatMap { $0.timeIntervalSince(made) > 5 ? $0 : nil }
     }
 
-    /// Temporary paste files live 24 h; the rest of them go at launch. A file written after Copia made it is a person's own
-    /// work now (a text opened with Open With and saved): it stays 30 days. `held`: files the clipboard still names, which
+    /// Temporary paste files live 24 h; the rest of them go at launch, but for those open in another app (Open With), which has
+    /// yet to save. A file written after Copia made it and not taken back (openwith.swift) is a person's own work: it stays 30 days. `held`: files the clipboard still names, which
     /// it does after Copia was started anew, by an update too; without them the next ⌘V of a picture gave nothing.
     static func cleanPasteFolder(_ store: Store, all: Bool, held: [URL] = [], now: Date = Date()) {
         let root = store.dir.appendingPathComponent("paste")
@@ -169,7 +190,7 @@ enum Copia {
         for d in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey])) ?? [] where !keep.contains(d.lastPathComponent) {
             let made = (try? d.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
             if let saved = written(d), now.timeIntervalSince(saved) < 30 * 86400 { continue }
-            if all || now.timeIntervalSince(made) > 24 * 3600 { try? fm.removeItem(at: d) }
+            if all && !OpenWith.isFolder(d) || now.timeIntervalSince(made) > 24 * 3600 { try? fm.removeItem(at: d) }
         }
     }
 
