@@ -79,7 +79,7 @@ final class App: NSObject, NSApplicationDelegate {
             exit(3)
         }
         OpenWith.takeBack(store)
-        Copia.cleanPasteFolder(store, all: false, held: trial ? [] : Copia.filesOnClipboard())
+        Copia.cleanPasteFolder(store, launch: true, held: trial ? [] : Copia.filesOnClipboard())
         store.purge()
         panel = PanelController(store: store, monitor: monitor)
         queue = PasteQueue(store: store)
@@ -95,10 +95,11 @@ final class App: NSObject, NSApplicationDelegate {
             guard let self, let (ids, plain) = self.lastPaste else { return }
             self.lastPaste = nil
             self.queue.add(ids, plain: plain)
-            // Copia's own window was in front, or the app that was has quit: Return closed the panel and nothing said why.
+            // Copia's own window was in front, or the app that was has quit: the big window says what became of the picks.
             if self.browser.isVisible { self.browser.flashStatus(String(format: L("Copied: %@"), counted(ids.count, "object|objects"))) }
         }
-        Paster.refused = { [weak self] in self?.paster.denied() }
+        // Turned off since it was allowed: explained anew, as the first time.
+        Paster.refused = { [weak self] in self?.store.removeSetting("asked.paste"); self?.paster.denied() }
         paster.denied = { [weak self] in self?.paster.missed(); self?.explainPasting() }
         paster.after = { [weak self] in self?.lastPaste = nil; self?.queue.resume() }
         panel.pasteInto = { [weak self] app in self?.lastPaste = self?.panel.lastPasted; self?.paster.paste(into: app) }
@@ -165,7 +166,7 @@ final class App: NSObject, NSApplicationDelegate {
 
         hotKeyAction = { [weak self] in
             guard let self else { return }
-            if !self.panel.isVisible { OpenWith.takeBack(self.store).forEach(Thumbs.shared.forget) }   // saved, and the editor still in front
+            if !self.panel.isVisible { self.takeBack() }   // saved, and the editor still in front
             self.panel.toggle()
         }
         queueKeyAction = { [weak self] in self?.queueKey() }
@@ -204,7 +205,7 @@ final class App: NSObject, NSApplicationDelegate {
             takeBack()
             if store.purge() { reloadSoon(); queue.checkNext() }
             // An open queue's own promise is not read: reading it counts as a paste.
-            Copia.cleanPasteFolder(store, all: false, held: queue.isOpen ? queue.promisedFiles : Copia.filesOnClipboard())
+            Copia.cleanPasteFolder(store, launch: false, held: queue.isOpen ? queue.promisedFiles : Copia.filesOnClipboard())
         }
     }
 
@@ -237,7 +238,8 @@ final class App: NSObject, NSApplicationDelegate {
 
     /// What was saved in another app after Open With (openwith.swift).
     private func takeBack() {
-        let changed = OpenWith.takeBack(store)
+        let (changed, soon) = OpenWith.takeBack(store)
+        if soon { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.takeBack() } }
         guard !changed.isEmpty else { return }
         for id in changed {
             Thumbs.shared.forget(id)
@@ -465,7 +467,7 @@ final class App: NSObject, NSApplicationDelegate {
             panel.reload()
             if browser.isVisible { browser.reload() }
             return "ok"
-        case "show": panel.show(); return "ok"
+        case "show": takeBack(); panel.show(); return "ok"
         case "hide": panel.hide(); return "ok"
         case "window":
             panel.hide(); browser.show(a.count > 1 ? Pane(rawValue: a[1]) : .all)

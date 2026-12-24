@@ -585,7 +585,15 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// ⌘Z: the last deletion comes back in place, picked as it was.
     func undoDelete() -> Bool {
         guard let (ids, before) = undo.popLast() else { return false }
-        guard store.undelete(ids) else { undo.append((ids, before)); note(L("Nothing was put back: the history could not be written")); return false }
+        guard store.undelete(ids) else {
+            note(L("Nothing was put back: the history could not be written"))
+            DispatchQueue.main.async {   // the app's step is used up: another for the next try, with this one's picks
+                self.undo.append((ids, before))
+                appUndo.registerUndo(withTarget: self) { _ = $0.undoDelete() }
+                appUndo.setActionName(L("Delete"))
+            }
+            return false
+        }
         sel = before
         animateNext = true
         reload()

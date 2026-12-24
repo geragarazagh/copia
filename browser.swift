@@ -679,7 +679,11 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     /// often as asked: Put Back is taken back too, and a redone Delete can be undone again.
     private func undoStep(_ ids: [Int64], _ name: String, deleted: Bool) {
         appUndo.registerUndo(withTarget: self) { c in
-            guard deleted ? c.store.undelete(ids) : c.store.delete(ids) else { return }
+            guard deleted ? c.store.undelete(ids) : c.store.delete(ids) else {
+                c.flashStatus(L("Nothing was changed: the history could not be written"))
+                DispatchQueue.main.async { c.undoStep(ids, name, deleted: deleted) }   // this step is used up: another for the next try
+                return
+            }
             c.undoStep(ids, name, deleted: !deleted)
             // HIG, Undo: show what came back, in the list it came back to.
             if deleted == (c.pane != .deleted) { c.order = ids } else { c.order.removeAll { ids.contains($0) } }
@@ -949,8 +953,10 @@ final class BrowserWindow: NSWindow, QLPreviewPanelDataSource, QLPreviewPanelDel
     override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
         panel.dataSource = nil; panel.delegate = nil
         // A password's text was made a file only to be looked at: it goes with the look, not a day later.
-        for id in concealed { for u in files.removeValue(forKey: id)?.urls ?? [] where u.path.contains("/paste/\(id)_") { try? FileManager.default.removeItem(at: u.deletingLastPathComponent()) } }
+        // A minute later: its own Open With button may have handed the file to another app.
+        let gone = concealed.flatMap { id in (files.removeValue(forKey: id)?.urls ?? []).filter { $0.path.contains("/paste/\(id)_") } }
         concealed = []
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { for u in gone { try? FileManager.default.removeItem(at: u.deletingLastPathComponent()) } }
     }
     private var concealed: Set<Int64> = []
 

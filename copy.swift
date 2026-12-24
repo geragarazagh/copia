@@ -133,8 +133,8 @@ enum Copia {
         return !es.isEmpty && es.allSatisfy { e in
             switch e.kind {
             case .image:
-                let pics = OpenWith.pictureItems(store.reps(e.id))
-                return !pics.isEmpty && !e.hasText && pics.allSatisfy { lost(store.dir.appendingPathComponent($0.rep.file!).path) }
+                let reps = store.reps(e.id), pics = OpenWith.pictureItems(reps)
+                return !pics.isEmpty && !reps.contains { hasOwnWords($0, store: store) } && pics.allSatisfy { lost(store.dir.appendingPathComponent($0.rep.file!).path) }
             case .files:
                 let paths = entryFiles(e, store: store).map(\.path)
                 return !paths.isEmpty && paths.allSatisfy { !$0.hasPrefix("/Volumes/") && lost($0) }
@@ -180,7 +180,8 @@ enum Copia {
     }
 
     /// Whether somebody saved into this folder of paste/ after Copia made it: a text opened with Open With and written in.
-    static func written(_ d: URL) -> Date? {
+    private static func written(_ d: URL) -> Date? {
+        if OpenWith.isFolder(d) { return OpenWith.saved(d).last }
         let made = (try? d.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
         // 5 s: Copia's own write of a large text ends after its folder was made.
         return ((try? FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
@@ -189,17 +190,20 @@ enum Copia {
     }
 
     /// Temporary paste files live 24 h, through a launch too: a picture waiting in a Telegram draft is read from its file only
-    /// at Send. `all`: every one, but for those open in another app (Open With), which has
-    /// yet to save. A file written after Copia made it and not taken back (openwith.swift) is a person's own work: it stays 30 days. `held`: files the clipboard still names, which
+    /// at Send. `launch`: those of a password manager's copy go then, and those of an entry that is gone. A file saved into by
+    /// another app and not taken back (openwith.swift) is a person's own work: it stays 30 days. `held`: files the clipboard still names, which
     /// it does after Copia was started anew, by an update too; without them the next ⌘V of a picture gave nothing.
-    static func cleanPasteFolder(_ store: Store, all: Bool, held: [URL] = [], now: Date = Date()) {
+    static func cleanPasteFolder(_ store: Store, launch: Bool, held: [URL] = [], now: Date = Date()) {
         let root = store.dir.appendingPathComponent("paste")
         let fm = FileManager.default
         let keep = Set(held.map { $0.deletingLastPathComponent().lastPathComponent })
         for d in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey])) ?? [] where !keep.contains(d.lastPathComponent) {
-            let made = (try? d.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            let v = try? d.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+            // An open one lives a day from the last save taken back, which touches its folder.
+            let made = max(v?.creationDate ?? .distantPast, OpenWith.isFolder(d) ? v?.contentModificationDate ?? .distantPast : .distantPast)
             if let saved = written(d), now.timeIntervalSince(saved) < 30 * 86400 { continue }
-            if all && !OpenWith.isFolder(d) || now.timeIntervalSince(made) > 24 * 3600 { try? fm.removeItem(at: d) }
+            let e = launch ? Int64(d.lastPathComponent.prefix { $0 != "_" }).flatMap(store.entry) : nil
+            if launch && (e == nil || e!.concealed) || now.timeIntervalSince(made) > 24 * 3600 { try? fm.removeItem(at: d) }
         }
     }
 

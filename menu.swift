@@ -210,12 +210,15 @@ func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false, toEdit: Bool
     guard !pics.isEmpty || forOpening else { return [] }
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     if !pics.isEmpty {
-        return pics.compactMap { p in
+        let made = pics.compactMap { p -> URL? in
             let dst = folder.appendingPathComponent(p.name)
             return (try? FileManager.default.copyItem(at: store.dir.appendingPathComponent(p.rep.file!), to: dst)) != nil ? dst : nil
         }
+        if toEdit { OpenWith.handedOut(folder) }
+        return made
     }
-    let rtf = reps.first?.first { $0.type == NSPasteboard.PasteboardType.rtf.rawValue }
+    // Several texts in one copy: all of them, as the preview shows them; the first one's styles stood for the whole.
+    let rtf = reps.count > 1 ? nil : reps.first?.first { $0.type == NSPasteboard.PasteboardType.rtf.rawValue }
     // A password manager's copy names no file after itself: a name is seen in Finder and stays in its recents.
     let name = e.concealed ? "" : fileName(e.title, 40)
     let dst = folder.appendingPathComponent((name.isEmpty ? L("Text") : name) + (rtf != nil ? ".rtf" : ".txt"))
@@ -223,6 +226,7 @@ func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false, toEdit: Bool
         let t = e.text.isEmpty && e.hasText ? store.text(e.id) : e.text
         try? Data(t.utf8).write(to: dst)
     }
+    if toEdit { OpenWith.handedOut(folder) }
     return [dst]
 }
 

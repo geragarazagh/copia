@@ -211,8 +211,9 @@ final class PasteQueue: NSObject {
         owed = false
         var next: (Int, Entry)?
         while let i = nextIndex {
-            if let e = store.entry(ids[i]), e.deleted == nil { next = (i, e); break }
-            pending.removeFirst()   // deleted since it was copied
+            // Deleted since it was copied, or nothing is left of it (Copia.gone): nobody could paste it, and the queue stood.
+            if let e = store.entry(ids[i]), e.deleted == nil, plainAt.contains(i) || !Copia.gone([e], store: store) { next = (i, e); break }
+            pending.removeFirst()
             last = nil
             onChange(.pasted(i))
         }

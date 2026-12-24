@@ -52,16 +52,13 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         guard edited, let ts = textView?.textStorage, let loaded else { return edited }
         return ts.length != loaded.length || ts.string != loaded.string || Self.styles(ts) != Self.styles(loaded)
     }
-    /// Where the words are bold or italic: all that is styled here. The other attributes AppKit settles by itself as it draws.
-    private static func styles(_ s: NSAttributedString) -> [NSRange] {
-        var out: [NSRange] = []
-        for t: NSFontDescriptor.SymbolicTraits in [.bold, .italic] {
-            var run = NSRange(location: 0, length: 0)
-            s.enumerateAttribute(.font, in: NSRange(location: 0, length: s.length)) { v, r, _ in
-                guard (v as? NSFont)?.fontDescriptor.symbolicTraits.contains(t) == true else { return }
-                if run.length > 0, NSMaxRange(run) == r.location { run.length += r.length } else { out.append(run); run = r }
-            }
-            out.append(run)
+    /// How the words are styled, by ⌘B, ⌘I or the text's own Font menu. The other attributes AppKit settles by itself as it draws.
+    private static func styles(_ s: NSAttributedString) -> [String] {
+        var out: [String] = [], last = ""
+        s.enumerateAttributes(in: NSRange(location: 0, length: s.length)) { a, r, _ in
+            let f = a[.font] as? NSFont
+            let look = "\(f?.fontName ?? "") \(f?.pointSize ?? 0) \(a[.underlineStyle] ?? 0) \(a[.strikethroughStyle] ?? 0) \(a[.foregroundColor] ?? "") \(a[.backgroundColor] ?? "")"
+            if look != last { out.append("\(r.location) " + look); last = look }
         }
         return out
     }
@@ -404,6 +401,7 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
             tv.textStorage?.setAttributedString(attributed(e))
             loaded = tv.textStorage.map(NSAttributedString.init(attributedString:))
             tv.delegate = self
+            hush([tv], in: sv, e)
             sv.frame = NSRect(x: 0, y: 0, width: size.width, height: size.height - previewFooter)
             tv.frame.size.width = sv.contentSize.width
             tv.autoresizingMask = [.width]
@@ -555,7 +553,8 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     @objc func revertToOriginal() {
         guard let e = entry else { return }
         edited = false
-        guard store.revert(e.id) else { panel?.note(L("Nothing was put back: the history could not be written")); return }
+        // Only typed and not saved yet: the text goes back to what is kept.
+        guard !store.hasOriginal(e.id) || store.revert(e.id) else { panel?.note(L("Nothing was put back: the history could not be written")); return }
         Thumbs.shared.forget(e.id)
         panel?.reload()
         panel?.afterChange()

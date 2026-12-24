@@ -110,7 +110,7 @@ func nightTests() {
     check(shownTitle(s.entries().first { $0.id == table }!) == "a b 1 2", "and its row shows the words")
     Copia.write([(s.entry(other)!, s.reps(other))], store: s, to: pb)
     check(pb.string(forType: .fileURL) != nil && shownTitle(s.entry(other)!) == L("Image"), "a picture alone is a file, as before")
-    Copia.cleanPasteFolder(s, all: true, held: Copia.filesOnClipboard(pb))
+    Copia.cleanPasteFolder(s, launch: true, held: Copia.filesOnClipboard(pb))
     check(Copia.filesOnClipboard(pb).count == 1 && fm.fileExists(atPath: Copia.filesOnClipboard(pb)[0].path), "a launch leaves the file the clipboard names")
 
     // A copy of more than a hundred pictures is among the pictures.
@@ -215,29 +215,46 @@ func dayTests() {
     check(s.olderThan(.day1) == 1 && s.olderThan(.days7) == 0, "a shorter period counts what is in Recently Deleted")
     s.purge(); check(s.entry(byHand) != nil, "30 days: still there")
     s.keep = .day1
-    check(daysLeftCount(s.entry(byHand)!, days: s.deletedDays) == 1, "its label says a day, not 28")
+    check(daysLeftCount(s.entry(byHand)!, days: s.deletedDays(s.entry(byHand)!)) == 28, "deleted before this version: its label holds")
+    s.purge(); check(s.entry(byHand) != nil, "and it stays")
+    s.setSetting("deleted.follows", "0")
+    check(daysLeftCount(s.entry(byHand)!, days: s.deletedDays(s.entry(byHand)!)) == 1, "its label says a day, not 28")
     s.purge(); check(s.entry(byHand) == nil, "1 Day: gone from Recently Deleted too")
     s.keep = .days30
 
     // Saved in another app after Open With: the entry has it, and Revert to Original brings the copy back.
-    func age(_ u: URL) {   // opened an hour ago, saved now
-        try! fm.setAttributes([.creationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: u.deletingLastPathComponent().path)
-    }
     let page = Snapshot(items: [[Rep(type: str, data: Data("as copied".utf8)), Rep(type: html, data: Data("<b>as copied</b>".utf8))]], source: "com.apple.Safari")
     let t = put(page), f = entryFiles(s.entry(t)!, store: s, forOpening: true, toEdit: true)[0]
-    check(OpenWith.takeBack(s, now: Date(timeIntervalSinceNow: 2)).isEmpty, "opened and not saved: nothing changes")
-    try! Data("written in TextEdit".utf8).write(to: f, options: .atomic); age(f)
-    check(OpenWith.takeBack(s, now: Date(timeIntervalSinceNow: 2)) == [t] && s.entry(t)!.text == "written in TextEdit" && s.hasOriginal(t), "a saved text is the entry's (\(s.entry(t)!.text))")
-    check(OpenWith.takeBack(s, now: Date(timeIntervalSinceNow: 2)).isEmpty, "taken once")
-    Copia.cleanPasteFolder(s, all: true); check(fm.fileExists(atPath: f.path), "open in another app: a launch leaves its file")
-    try! Data("and again".utf8).write(to: f); age(f)
-    check(OpenWith.takeBack(s, now: Date(timeIntervalSinceNow: 2)) == [t] && s.entry(t)!.text == "and again", "its next save too")
+    func back() -> [Int64] { OpenWith.takeBack(s, now: Date(timeIntervalSinceNow: 2)).changed }
+    check(back().isEmpty, "opened and not saved: nothing changes")
+    try! Data("written in TextEdit".utf8).write(to: f, options: .atomic)
+    let first = OpenWith.takeBack(s); check(first.changed.isEmpty && first.soon, "saved this moment: asked again a second later")
+    check(back() == [t] && s.entry(t)!.text == "written in TextEdit" && s.hasOriginal(t), "a saved text is the entry's (\(s.entry(t)!.text))")
+    check(back().isEmpty, "taken once")
+    Copia.cleanPasteFolder(s, launch: true); check(fm.fileExists(atPath: f.path), "open in another app: a launch leaves its file")
+    try! Data("and again".utf8).write(to: f)
+    check(back() == [t] && s.entry(t)!.text == "and again", "saved again at once: that too")
     check(s.revert(t) && s.entry(t)!.text == "as copied" && s.reps(t)[0].contains { $0.type == html }, "Revert to Original: the first copy")
-    let pic = put(imageSnap(testImage("P", (0.1, 0.5, 0.2)))), pf = entryFiles(s.entry(pic)!, store: s, toEdit: true)[0], thumb = s.entry(pic)!.thumb
-    try! testImage("Q", (0.5, 0.1, 0.2), w: 300, h: 200).write(to: pf); age(pf)
-    check(OpenWith.takeBack(s, now: Date(timeIntervalSinceNow: 2)) == [pic] && s.entry(pic)!.width == 300 && s.entry(pic)!.thumb != thumb, "a saved picture is the entry's")
+    let twoPics = put(Snapshot(items: [[Rep(type: png, data: testImage("P", (0.1, 0.5, 0.2)))], [Rep(type: png, data: testImage("R", (0.6, 0.5, 0.2)))]], source: "x"))
+    let pf = entryFiles(s.entry(twoPics)!, store: s, toEdit: true), was = s.reps(twoPics).map { $0[0].file! }
+    for (k, u) in pf.enumerated() { try! testImage("Q\(k)", (0.5, 0.1, 0.2), w: 300, h: 200).write(to: u) }
+    check(back() == [twoPics] && Set(s.reps(twoPics).map { $0[0].file! }).isDisjoint(with: was), "both pictures of a copy, saved together")
     s.purge(now: Date(timeIntervalSinceNow: 3600))
-    check(s.revert(pic) && s.entry(pic)!.width == 400 && s.entry(pic)!.thumb == thumb && fm.fileExists(atPath: d.appendingPathComponent(thumb!).path), "and back")
+    check(s.revert(twoPics) && s.reps(twoPics).map { $0[0].file! } == was && was.allSatisfy { fm.fileExists(atPath: d.appendingPathComponent($0).path) }, "and back")
+    let pic = put(imageSnap(testImage("P", (0.1, 0.5, 0.2))))
+    // Styled, then a picture put in: TextEdit saves a package beside the file.
+    let styled = put(Snapshot(items: [[Rep(type: rtf, data: Data("{\\rtf1 {\\b bold} text}".utf8)), Rep(type: str, data: Data("bold text".utf8))]], source: "com.apple.TextEdit"))
+    let rf = entryFiles(s.entry(styled)!, store: s, forOpening: true, toEdit: true)[0]
+    let withPic = NSMutableAttributedString(string: "bold text and "), at = NSTextAttachment(data: testImage("A", (0, 0, 1)), ofType: "public.png")
+    withPic.append(NSAttributedString(attachment: at))
+    try! withPic.rtfdFileWrapper(from: NSRange(location: 0, length: withPic.length), documentAttributes: [:])!.write(to: rf.deletingPathExtension().appendingPathExtension("rtfd"), options: .atomic, originalContentsURL: nil)
+    try! fm.removeItem(at: rf)
+    check(back() == [styled] && s.entry(styled)!.text == "bold text and " && s.reps(styled)[0].contains { $0.type == "com.apple.flat-rtfd" }, "a text with a picture put in comes back with it")
+    // A password's files do not outlive a launch.
+    var (sec, secIt) = prepare(textSnap("pass word"), dir: d)!; sec.concealed = true
+    let sf = entryFiles(s.entry(s.add(sec, secIt))!, store: s, forOpening: true)[0], keepf = entryFiles(s.entry(pic)!, store: s)[0]
+    Copia.cleanPasteFolder(s, launch: true)
+    check(!fm.fileExists(atPath: sf.path) && fm.fileExists(atPath: keepf.path), "at launch a password's file goes, a picture's stays its day")
 
     // A letter typed in the preview and taken back is no edit.
     let p = PreviewController(store: s)
@@ -247,6 +264,10 @@ func dayTests() {
     tv.setSelectedRange(NSRange(location: 0, length: 0)); tv.insertText("x", replacementRange: tv.selectedRange()); tv.deleteBackward(nil)
     check(!p.revertShown, "typed and taken back: nothing to revert"); p.save()
     check(!s.hasOriginal(t) && s.reps(t)[0].contains { $0.type == html }, "and the copy keeps its HTML")
+    tv.insertText("x", replacementRange: NSRange(location: 0, length: 0)); p.revertToOriginal()
+    check(tv.string == "as copied" && !p.revertShown, "typed, then Revert: the text as it was (\(tv.string))")
+    tv.textStorage!.addAttribute(.underlineStyle, value: 1, range: NSRange(location: 0, length: 2)); tv.didChangeText()
+    check(p.revertShown, "underlined by the Font menu: an edit"); p.revertToOriginal()
     tv.insertText("x", replacementRange: NSRange(location: 0, length: 0)); p.save()
     check(s.entry(t)!.text == "xas copied", "a real edit is kept")
     p.dismiss()
@@ -259,7 +280,8 @@ func dayTests() {
 
     // Every file of the pick is gone, or its picture: said, and the clipboard keeps what it had.
     let lost = put(Snapshot(items: [[Rep(type: furl, data: Data("file:///nowhere/at-all.txt".utf8))]], source: "com.apple.finder"))
-    let faded = put(imageSnap(testImage("F", (0.9, 0.5, 0.2)))); try! fm.removeItem(at: d.appendingPathComponent(s.entry(faded)!.thumb!))
+    // As Safari copies a picture: with its address beside it.
+    let faded = put(Snapshot(items: [[Rep(type: png, data: testImage("F", (0.9, 0.5, 0.2))), Rep(type: str, data: Data("https://a.example/p.png".utf8))]], source: "com.apple.Safari")); try! fm.removeItem(at: d.appendingPathComponent(s.entry(faded)!.thumb!))
     let pc = PanelController(store: s, monitor: nil, onScreen: false); pc.pasteboard = pb
     for id in [lost, faded] {
         pb.clearContents(); pb.setString("mine", forType: .string)
@@ -274,6 +296,8 @@ func dayTests() {
     let one = put(textSnap("queue one")), two = put(textSnap("queue two"))
     let q = PasteQueue(store: s, pasteboard: pb)
     var v = false, sw = true
+    q.switched = { false }; q.cmdDown = { false }; q.sinceKey = { 100 }; q.sinceFlags = { 100 }; q.sinceClick = { 100 }
+    q.open(); q.add([lost, faded, one]); check(q.nextID == one, "a lost file and a lost picture are passed over"); q.close()
     q.cmdDown = { true }; q.vDown = { v }; q.switched = { sw }; q.sinceKey = { 0.001 }; q.sinceFlags = { 0.001 }; q.sinceClick = { 0.001 }
     q.open(); q.add([one, two])
     _ = pb.string(forType: .string); _ = wait(0.3) { false }
@@ -473,22 +497,22 @@ func unit() {
         try! Data("x".utf8).write(to: work.appendingPathComponent("a.txt"))
         try! FileManager.default.setAttributes([.creationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: work.path)
         let st2 = try! Store(dir: d)
-        Copia.cleanPasteFolder(st2, all: true); check(FileManager.default.fileExists(atPath: work.path), "a saved Open With file outlives a launch")
-        Copia.cleanPasteFolder(st2, all: true, now: Date(timeIntervalSinceNow: 31 * day)); check(!FileManager.default.fileExists(atPath: work.path), "and goes after 30 days")
+        Copia.cleanPasteFolder(st2, launch: true); check(FileManager.default.fileExists(atPath: work.path), "a saved Open With file outlives a launch")
+        Copia.cleanPasteFolder(st2, launch: true, now: Date(timeIntervalSinceNow: 31 * day)); check(!FileManager.default.fileExists(atPath: work.path), "and goes after 30 days")
         try? FileManager.default.removeItem(at: d)
     }
     nightTests()
     dayTests()
-    // The paste folder: older than a day goes, the rest stays; at launch everything goes.
+    // The paste folder: older than a day goes, the rest stays; at launch those of an entry that is gone go too.
     let pdir = tmpDir("paste")
     let ps = try! Store(dir: pdir)
     let old = pdir.appendingPathComponent("paste/old"), fresh = pdir.appendingPathComponent("paste/new")
     for d in [old, fresh] { try! FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
     try! FileManager.default.setAttributes([.creationDate: now.addingTimeInterval(-25 * 3600)], ofItemAtPath: old.path)
-    Copia.cleanPasteFolder(ps, all: false)
+    Copia.cleanPasteFolder(ps, launch: false)
     check(!FileManager.default.fileExists(atPath: old.path) && FileManager.default.fileExists(atPath: fresh.path), "paste files: 24 h")
-    Copia.cleanPasteFolder(ps, all: true)
-    check(!FileManager.default.fileExists(atPath: fresh.path), "paste files: all at launch")
+    Copia.cleanPasteFolder(ps, launch: true)
+    check(!FileManager.default.fileExists(atPath: fresh.path), "paste files: those of no entry go at launch")
 
     for d in [dir, ddir, pdir] { try? FileManager.default.removeItem(at: d) }
     orderTests()

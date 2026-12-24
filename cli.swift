@@ -478,12 +478,12 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         let json = tail.contains("--json"), includeConcealed = tail.contains("--include-concealed")
         guard tail.allSatisfy({ ["--json", "--include-concealed"].contains($0) }) else { cliFail(misuse) }
         let s = openCliStore(dataDir)
-        let every = s.entries(deleted: true), days = s.deletedDays
+        let every = s.entries(deleted: true)
         let items = every.filter { includeConcealed || !$0.concealed }
         // `restore --all` and `erase --all` take these too.
         if items.count < every.count { FileHandle.standardError.write(Data("\(every.count - items.count) concealed not shown (--include-concealed).\n".utf8)) }
-        if json { cliJSON(items.map { e -> [String: Any] in var d = entryDict(e, dir: dataDir); d["daysLeft"] = daysLeftCount(e, days: days); return d }) }
-        for e in items { print("\(e.id)\t\(daysLeftCount(e, days: days))d\t\(e.kind.rawValue)\t\(cleanOneLine(e.text.isEmpty ? e.title : e.text))") }
+        if json { cliJSON(items.map { e -> [String: Any] in var d = entryDict(e, dir: dataDir); d["daysLeft"] = daysLeftCount(e, days: s.deletedDays(e)); return d }) }
+        for e in items { print("\(e.id)\t\(daysLeftCount(e, days: s.deletedDays(e)))d\t\(e.kind.rawValue)\t\(cleanOneLine(e.text.isEmpty ? e.title : e.text))") }
         exit(0)
 
     case "delete", "restore", "erase":

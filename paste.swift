@@ -32,7 +32,7 @@ final class Paster {
     /// Sends ⌘V to the process: from Copia itself when macOS lets it, else from a fresh copy. Tests set it.
     var post: (pid_t) -> Void = { pid in
         if Paster.allowedHere() { Paster.commandV(to: pid) } else { DispatchQueue.global(qos: .userInitiated).async {
-            if Paster.runFresh(pid: pid) { return }
+            guard Paster.freshStatus(pid: pid) == 1 else { return }   // 2: the app is gone
             DispatchQueue.main.async { Paster.allowedFresh = false; Paster.refused() }   // turned off since: every Return went into nothing until a restart
         } }
     }
@@ -99,14 +99,16 @@ final class Paster {
 
     /// Starts `Copia --paste-to PID` and waits for it: true when it is allowed (and, for a PID above 0, sent the ⌘V).
     /// An empty environment: the copy needs nothing from Copia's (release.md, the STT 0.4 lesson).
-    static func runFresh(pid: pid_t) -> Bool {
+    static func runFresh(pid: pid_t) -> Bool { freshStatus(pid: pid) == 0 }
+    /// freshCopy's own exit status; -1 when it did not start.
+    static func freshStatus(pid: pid_t) -> Int32 {
         let p = Process()
         p.executableURL = Bundle.main.executableURL
         p.arguments = ["--paste-to", String(pid)]
         p.environment = [:]
-        do { try p.run() } catch { return false }
+        do { try p.run() } catch { return -1 }
         p.waitUntilExit()
-        return p.terminationStatus == 0
+        return p.terminationStatus
     }
 
     /// The fresh copy's whole work (main.swift, before anything else starts): exit 0 when allowed, after the ⌘V when

@@ -143,8 +143,11 @@ final class Store {
         // made become one, as a copy made today would be.
         if query("PRAGMA user_version", [], { int($0, 0) }).first ?? 0 < 7 {
             try renew {
+                let paged = query("SELECT DISTINCT substr(ckey, 1, instr(ckey, '|') - 1) FROM entries WHERE kind IN ('text', 'image') AND instr(ckey, '|') > 0", [], { colText($0, 0) ?? "" })
                 run("UPDATE entries SET ckey = substr(ckey, 1, instr(ckey, '|') - 1) WHERE kind IN ('text', 'image') AND instr(ckey, '|') > 0")
-                mergeTwins()
+                mergeTwins(among: Set(paged))
+                // What was deleted before this version was promised its 30 days, whatever Keep History says (deletedDays).
+                setSetting("deleted.follows", String(Date().timeIntervalSince1970))
                 run("PRAGMA user_version = 7")
             }
         }
@@ -153,10 +156,11 @@ final class Store {
 
     /// Entries with the same content key become one: the newest copy stays (a live one before one in Recently
     /// Deleted), with the latest date of the group; the rest are removed.
-    private func mergeTwins() {
+    /// `among`: only these keys. One edited until it reads like another is a thing of its own: it stays, with its original.
+    private func mergeTwins(among: Set<String>? = nil) {
         let groups = query("SELECT ckey FROM entries WHERE ckey IS NOT NULL GROUP BY ckey HAVING COUNT(*) > 1", [], { colText($0, 0) ?? "" })
-        for k in groups {
-            let rows = query("SELECT id, copied FROM entries WHERE ckey = ? ORDER BY deleted IS NOT NULL, copied DESC, id DESC", [k],
+        for k in groups where among?.contains(k) ?? true {
+            let rows = query("SELECT id, copied FROM entries WHERE ckey = ? AND id NOT IN (SELECT entry FROM originals) ORDER BY deleted IS NOT NULL, copied DESC, id DESC", [k],
                              { (int($0, 0), sqlite3_column_double($0, 1)) })
             guard let keep = rows.first else { continue }
             let latest = rows.map(\.1).max() ?? keep.1
@@ -518,7 +522,7 @@ final class Store {
         if !kept.isEmpty, kept[0].flatMap(Keep.init) == nil { return sqlite3_total_changes(db) != before }
         if let s = (kept.first.flatMap { $0.flatMap(Keep.init) } ?? .days30).seconds {
             run("DELETE FROM entries WHERE deleted IS NULL AND copied < ?", [t - s])
-            run("DELETE FROM entries WHERE deleted IS NOT NULL AND deleted < ?", [t - s])   // deletedDays
+            run("DELETE FROM entries WHERE deleted IS NOT NULL AND deleted < ? AND deleted >= ?", [t - s, deletedFollows])   // deletedDays
         }
         let went = sqlite3_total_changes(db) != before
         // A link's icon (thumb) and page picture are files no representation names: the entry itself does.
@@ -591,7 +595,7 @@ final class Store {
     /// as it was is kept once, the first time, so «Revert to Original» can bring it back (ClipBook's Restore). The
     /// entry stays where it was in the list; its title, text, size and digest follow the new content.
     @discardableResult
-    func edit(_ id: Int64, plain: String, rtf: Data?) -> Bool {
+    func edit(_ id: Int64, plain: String, rtf: Data?, rtfd: Data? = nil) -> Bool {
         guard let old = entry(id) else { return false }
         return change {
             if !hasOriginal(id) { run("INSERT INTO originals SELECT entry, item, type, data, file FROM reps WHERE entry = ?", [id]) }
@@ -599,6 +603,7 @@ final class Store {
             run("DELETE FROM reps WHERE entry = ?", [id])
             var reps = [Rep(type: NSPasteboard.PasteboardType.string.rawValue, data: Data(plain.utf8))]
             if let rtf { reps.append(Rep(type: NSPasteboard.PasteboardType.rtf.rawValue, data: rtf)) }
+            if let rtfd { reps.append(Rep(type: "com.apple.flat-rtfd", data: rtfd)) }
             for r in reps { run("INSERT INTO reps(entry, item, type, data, file) VALUES (?,?,?,?,?)", [id, 0, r.type, r.data, nil]) }
             refresh(id, from: self.reps(id), old: old)
         }
@@ -639,7 +644,7 @@ final class Store {
         let loaded = items.map { $0.map { Rep(type: $0.type, data: data($0)) } }
         guard var (e, _) = prepare(Snapshot(items: loaded, source: old.app, concealed: old.concealed), dir: dir) else { failed = true; return }
         // An edited text has lost the browser's types, not the page it came from.
-        if e.kind == .text, e.url == nil { e.url = old.page }
+        if e.kind == .text || e.kind == .image, e.url == nil { e.url = old.page }
         run("UPDATE entries SET kind = ?, title = ?, text = ?, bytes = ?, digest = ?, url = ?, picture = ?, ckey = ?, chars = ? WHERE id = ?",
             [e.kind.rawValue, e.title, e.text, e.bytes, e.digest, e.url, e.picture, e.key, e.charCount, id])
         run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)", [id, Data(fold(e.searchable(shownTitle(e))))])
@@ -651,7 +656,11 @@ final class Store {
 
     /// How long Recently Deleted keeps an entry: 30 days, but no longer than the history itself. With Keep History at 1 Day
     /// what a person deleted by hand stayed thirty times longer than what they had left alone.
-    var deletedDays: TimeInterval { min(recentlyDeletedDays, keep.seconds.map { $0 / 86400 } ?? recentlyDeletedDays) }
+    func deletedDays(_ e: Entry) -> TimeInterval {
+        guard (e.deleted?.timeIntervalSince1970 ?? 0) >= deletedFollows else { return recentlyDeletedDays }
+        return min(recentlyDeletedDays, keep.seconds.map { $0 / 86400 } ?? recentlyDeletedDays)
+    }
+    private var deletedFollows: Double { setting("deleted.follows").flatMap(Double.init) ?? 0 }
 
     /// Entries, those in Recently Deleted too, that a shorter keep period would remove for good.
     func olderThan(_ k: Keep, now: Date = Date()) -> Int {

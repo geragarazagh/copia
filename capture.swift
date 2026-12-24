@@ -28,7 +28,7 @@ final class Monitor {
     private var reading = false
     /// An app that promised its data and hangs holds the read for as long as it hangs (over 70 s measured, no limit of macOS's
     /// own), and nothing copied after it was recorded. After this long the read is left to itself, on a queue of its own, and
-    /// the next copy is read beside it; should the data come after all, it is still a copy.
+    /// the next copy is read beside it; its own is lost, unless it comes before another is made.
     static var patience: TimeInterval = 5
     private var readingSince = Date.distantPast, readID = 0
     private var waiting: (Int, Date, String?)?
