@@ -237,7 +237,7 @@ final class App: NSObject, NSApplicationDelegate {
             let made = Store.writeCopy(in: dir)
             DispatchQueue.main.async {
                 self?.copying = false
-                if made { self?.store.keepCopy() }
+                if made { self?.store.keepCopy() } else { Store.dropHalves(in: dir) }
             }
         }
     }

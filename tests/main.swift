@@ -452,6 +452,7 @@ func dayTests() {
 func dayCopyTests(now: Date) {
     let fm = FileManager.default
     let base = "copia.sqlite", kept = "copia-copy.sqlite"
+    func files(_ d: URL) -> [String] { ((try? fm.contentsOfDirectory(atPath: d.path)) ?? []).filter { $0.hasPrefix("copia") && !$0.hasPrefix(base) }.sorted() }
     func has(_ d: URL, _ s: String) -> [String] {
         ((try? fm.contentsOfDirectory(atPath: d.path)) ?? []).filter { (try? Data(contentsOf: d.appendingPathComponent($0)))?.range(of: Data(s.utf8)) != nil }.sorted()
     }
@@ -475,7 +476,7 @@ func dayCopyTests(now: Date) {
     do {
         let (d, s) = made("wiped", 40); defer { try? fm.removeItem(at: d) }
         let mode = (try! fm.attributesOfItem(atPath: d.appendingPathComponent(kept).path)[.posixPermissions] as! Int)
-        check(mode == 0o600 && !has(d, "").contains { $0.hasPrefix(kept + "-") || $0.hasSuffix(".new") }, "only its owner may read it, and it is one file")
+        check(mode == 0o600 && files(d) == [kept], "only its owner may read it, and it is one file")
         check(!s.copyDue(now: Date().addingTimeInterval(80_000)) && s.copyDue(now: Date().addingTimeInterval(90_000)) && s.copyDue(now: Date().addingTimeInterval(-9_000)), "once a day; a clock set back does not stop it")
         let secret = add(s, "hunter2-secret-phrase " + long(1)); _ = Store.writeCopy(in: d); s.keepCopy()
         check(has(d, "hunter2-secret-phrase").contains(kept), "a copy made now has the newest words")
@@ -506,9 +507,28 @@ func dayCopyTests(now: Date) {
         check(s!.text(new) == "copied after the copy" && s!.reps(new).first?.isEmpty == false, "a newer one is there too")
         check(s!.entry(last)?.deleted != nil && s!.text(edited) == "corrected since" && s!.hasOriginal(edited) && s!.setting("order") == "oldest-test", "a later delete, an edit, a setting as well")
         check(s!.entry(secret) == nil && s!.text(s!.entries().first { s!.text($0.id).hasPrefix("copy 100 ") }!.id) == long(100), "the erased one is not back, the others are whole")
-        check(s!.search("copied after").contains(new) && s!.setting("mended") != nil && !has(d, "").contains("copia-mended.sqlite"), "it is found by the search, and no half is left")
+        check(s!.search("copied after").contains(new) && s!.setting("mended") != nil && files(d) == [kept], "it is found by the search, and no half is left")
         let more = add(s!, "and it goes on"); check(more > new && s!.text(more) == "and it goes on", "new copies come in"); s = nil
         check((try? Store(dir: d))?.text(more) == "and it goes on", "after a new start too")
+    }
+    // The search's own table spoiled: the newer entries come over all the same, and are found.
+    do {
+        var (d, s): (URL, Store?) = made("search", 40); defer { try? fm.removeItem(at: d) }
+        let new = (0..<30).map { add(s!, "later thing \($0) " + long($0), 1) }; s = nil
+        var db: OpaquePointer?, st: OpaquePointer?; sqlite3_open(d.appendingPathComponent(base).path, &db)
+        sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil)
+        sqlite3_prepare_v2(db, "SELECT rootpage FROM sqlite_schema WHERE name = 'search_text'", -1, &st, nil); sqlite3_step(st)
+        let root = Int(sqlite3_column_int(st, 0)); sqlite3_finalize(st); sqlite3_close(db)
+        spoil(d, (root - 1)..<root)
+        check(Store.mend(in: d), "mended with the search's table spoiled"); s = try? Store(dir: d)
+        check(new.allSatisfy { s!.text($0).hasPrefix("later thing") && s!.reps($0).first?.isEmpty == false } && s!.search("later thing").count == 30, "the newer ones are there and found (\(s!.search("later thing").count))")
+    }
+    // Cut to nothing.
+    do {
+        let d = made("empty", 25).0; defer { try? fm.removeItem(at: d) }
+        for f in [base, base + "-wal", base + "-shm"] { unlink(d.appendingPathComponent(f).path) }
+        fm.createFile(atPath: d.appendingPathComponent(base).path, contents: Data())
+        check((try? Store(dir: d))?.count() == 25, "a base of no bytes is not taken for a new history")
     }
     // The head of the file gone: the base does not open at all.
     do {

@@ -510,6 +510,7 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         if (cmd == "erase" || (cmd == "delete" && all)) && !yes { cliFail("Add --yes: \(cmd == "erase" ? "this can’t be undone" : "everything copied moves to Recently Deleted").") }
         let ok = cmd == "delete" ? s.delete(target) : cmd == "restore" ? s.undelete(target) : s.erase(target)
         guard ok else { cliFail("Nothing was changed: the history could not be written.") }
+        if cmd == "erase", !cliRunning() { Store.dropHalves(in: dataDir) }   // of a copy a Copia that crashed was writing
         appReload(dataDir)
         let verb = cmd == "delete" ? "Moved to Recently Deleted" : cmd == "restore" ? "Put back" : "Deleted immediately"
         print("\(verb): \(target.count) \(target.count == 1 ? "entry" : "entries")."); exit(0)

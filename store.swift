@@ -43,9 +43,12 @@ final class Store {
         }
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)   // also when the folder was there
         // No base and a copy of it: the history was thrown away by hand, and must not live on in the copy.
-        if !fm.fileExists(atPath: dir.appendingPathComponent("copia.sqlite").path) { Store.dropCopies(in: dir) }
+        // One cut to nothing is no such thing: SQLite would take it for a new history, and the next copy would be of that.
+        let size = (try? fm.attributesOfItem(atPath: dir.appendingPathComponent("copia.sqlite").path))?[.size] as? Int
+        if size == nil { Store.dropCopies(in: dir) } else if size == 0 { _ = Store.mend(in: dir) }
         try open()
         try bringUpToDate()
+        fillSearch()
         topID = query("SELECT MAX(id) FROM entries", [], { int($0, 0) }).first ?? 0
         // Files made of an entry erased in an earlier run still stand in paste/ under its id, open in another app maybe: given
         // to a new copy, that id would have what is saved there written over it (openwith.swift).
@@ -781,6 +784,8 @@ final class Store {
     @discardableResult
     func keepCopy(now: Date = Date()) -> Bool {
         let new = dir.appendingPathComponent(Self.newCopyName), v = version
+        // Something erased while the base was being read could not leave its log then (the checkpoint waits for readers): now it does.
+        defer { run("PRAGMA wal_checkpoint(TRUNCATE)") }
         guard !damaged, begin() else { Self.drop(new); return false }
         guard let live = queryAll("SELECT id FROM entries", [], { int($0, 0) }), let held = Self.ids(in: new),
               Self.take(Array(Set(held).subtracting(live)), out: new),
@@ -824,22 +829,37 @@ final class Store {
 
     /// A damaged base mended while it is in use. False: no sound copy to mend it from, and it stays as it is, told as before.
     func mend() -> Bool {
-        guard mendings < 3 else { return false }   // a disk that spoils it again and again is not beaten by writing
+        guard mendings < 3, Self.canMend(in: dir) else { return false }   // a disk that spoils it again and again is not beaten by writing
         mendings += 1
         sqlite3_close_v2(db); db = nil
         let ok = Self.mend(in: dir)
         do { try open(); try bringUpToDate() } catch { return false }
         guard ok else { return false }
         damaged = false
+        fillSearch()
         topID = max(topID, query("SELECT MAX(id) FROM entries", [], { int($0, 0) }).first ?? 0)
         return true
+    }
+
+    /// The search text of an entry whose own could not be read (mend).
+    private func fillSearch() {
+        guard setting("mended") != nil else { return }
+        for e in entries(where: "id NOT IN (SELECT entry FROM search_text)", [], includeText: true) {
+            run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)", [e.id, Data(fold(e.searchable(shownTitle(e))))])
+        }
+    }
+
+    private static func canMend(in dir: URL) -> Bool {
+        let base = dir.appendingPathComponent("copia.sqlite"), copy = dir.appendingPathComponent(copyName)
+        let empty = (try? FileManager.default.attributesOfItem(atPath: base.path))?[.size] as? Int == 0
+        return (empty || isDamaged(base)) && FileManager.default.fileExists(atPath: copy.path) && !isDamaged(copy)
     }
 
     /// The copy, and over it all that can still be read of the base: what was copied since, what was edited or deleted since, the
     /// settings. It is made whole beside the base and takes its place in one step.
     static func mend(in dir: URL, now: Date = Date()) -> Bool {
         let base = dir.appendingPathComponent("copia.sqlite"), copy = dir.appendingPathComponent(copyName), new = dir.appendingPathComponent(mendedName)
-        guard isDamaged(base), FileManager.default.fileExists(atPath: copy.path), !isDamaged(copy) else { return false }
+        guard canMend(in: dir) else { return false }
         drop(new)
         guard (try? FileManager.default.copyItem(at: copy, to: new)) != nil else { drop(new); return false }
         // Two connections, not one with the other attached: a damaged page met there made every later write here fail as well.
@@ -880,7 +900,8 @@ final class Store {
         var ok = run("PRAGMA journal_mode = MEMORY") && run("BEGIN")
         // Another version of the base than the copy's (the day of an update) has other columns: then the copy alone.
         if ok, opens, let v = number(old, "PRAGMA user_version"), v == number(c, "PRAGMA user_version") {
-            whole { bring("SELECT * FROM settings", "INSERT OR REPLACE INTO settings VALUES (ALL)") }
+            // Read as far as they go: each is a thing of its own.
+            _ = bring("SELECT * FROM settings", "INSERT OR REPLACE INTO settings VALUES (ALL)")
             // By number, one at a time: a list read off a damaged table ends at the damage. The highest number may be unreadable too.
             let top = number(c, "SELECT MAX(id) FROM entries") ?? 0
             let last = max(top, min(number(old, "SELECT MAX(id) FROM entries") ?? top + 100_000, top + 1_000_000))
@@ -892,15 +913,18 @@ final class Store {
             }
             for id in stride(from: Int64(1), through: last, by: 1) {
                 guard let now = digest(old, id) else { continue }
-                // The same content: the copy's is known to be whole; only when it was used and whether it is deleted may be newer.
+                // The same content: the copy's is known to be whole; what changes without it is taken (used, deleted, an icon fetched).
                 if now == digest(c, id) {
-                    whole { bring("SELECT copied, deleted, id FROM entries WHERE id = \(id)", "UPDATE entries SET copied = ?, deleted = ? WHERE id = ?") }
+                    whole { bring("SELECT copied, deleted, app, thumb, id FROM entries WHERE id = \(id)", "UPDATE entries SET copied = ?, deleted = ?, app = ?, thumb = ? WHERE id = ?") }
                 } else if number(old, "SELECT 1 FROM reps WHERE entry = \(id)") == 1 {
+                    func table(_ t: String) -> Bool { run("DELETE FROM \(t) WHERE entry = \(id)") && bring("SELECT * FROM \(t) WHERE entry = \(id)", "INSERT INTO \(t) VALUES (ALL)") }
+                    var there = false
                     whole {
-                        run("DELETE FROM entries WHERE id = \(id)") && bring("SELECT * FROM entries WHERE id = \(id)", "INSERT INTO entries VALUES (ALL)")
-                            && ["reps", "originals", "search_text", "picture_text"].allSatisfy {
-                                run("DELETE FROM \($0) WHERE entry = \(id)") && bring("SELECT * FROM \($0) WHERE entry = \(id)", "INSERT INTO \($0) VALUES (ALL)") }
+                        there = run("DELETE FROM entries WHERE id = \(id)") && bring("SELECT * FROM entries WHERE id = \(id)", "INSERT INTO entries VALUES (ALL)") && table("reps")
+                        return there
                     }
+                    // What it was before an edit, and what the search reads (made anew: fillSearch, picturetext.swift): it lives without them.
+                    if there { for t in ["originals", "search_text", "picture_text"] { if !table(t) { _ = run("DELETE FROM \(t) WHERE entry = \(id)") } } }
                 }
             }
         }
