@@ -15,7 +15,8 @@ struct ItemVerbs {
 }
 
 /// The item menu for these picks, in the one fixed order.
-func makeItemMenu(_ picked: [Entry], target: AnyObject, verbs v: ItemVerbs, keys: Keys, openWith: NSMenu, store: Store) -> NSMenu {
+/// `pastes`: Paste's key pastes in this window; in the big window it copies, and the menu showed it beside Paste.
+func makeItemMenu(_ picked: [Entry], target: AnyObject, verbs v: ItemVerbs, keys: Keys, openWith: NSMenu, store: Store, pastes: Bool = true) -> NSMenu {
     let m = NSMenu()
     m.autoenablesItems = false
     func add(_ title: String, _ action: Selector, _ key: HotKey? = nil) -> NSMenuItem {
@@ -26,8 +27,8 @@ func makeItemMenu(_ picked: [Entry], target: AnyObject, verbs v: ItemVerbs, keys
         return it
     }
     let hasPlain = Copia.hasPlainText(picked, store: store)
-    _ = add(L("Paste"), v.paste, keys.paste)
-    add(L("Paste as Plain Text"), v.pastePlain, keys.plain == .fn ? nil : HotKey(code: keys.paste.code, mods: keys.paste.mods | keys.plain.carbon))
+    _ = add(L("Paste"), v.paste, pastes ? keys.paste : nil)
+    add(L("Paste as Plain Text"), v.pastePlain, keys.plain == .fn || !pastes ? nil : HotKey(code: keys.paste.code, mods: keys.paste.mods | keys.plain.carbon))
         .isEnabled = hasPlain
     m.addItem(.separator())
     _ = add(L("Copy"), v.copy, keys.copy)
@@ -186,7 +187,7 @@ func makeOpenWithMenu(_ picked: [Entry], store: Store, target: AnyObject, action
 }
 
 func openEntry(_ e: Entry, with app: URL, store: Store) {
-    let urls = entryFiles(store.entry(e.id) ?? e, store: store, forOpening: true)
+    let urls = entryFiles(store.entry(e.id) ?? e, store: store, forOpening: true, toEdit: true)
     if !urls.isEmpty { NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) }
 }
 
@@ -198,20 +199,20 @@ func fileName(_ title: String, _ n: Int) -> String {
 
 /// Real files for an entry: its own files, its pictures as PNG files, or (to open a text) the text as a file;
 /// made in paste/, which lives 24 h, like the files of a copy.
-func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false) -> [URL] {
-    let furl = NSPasteboard.PasteboardType.fileURL.rawValue, png = NSPasteboard.PasteboardType.png.rawValue
+/// `toEdit`: opened in an app that may save into it (openwith.swift).
+func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false, toEdit: Bool = false) -> [URL] {
+    let furl = NSPasteboard.PasteboardType.fileURL.rawValue
     let reps = store.reps(e.id)
     let own = reps.compactMap { $0.first { $0.type == furl } }.compactMap { store.data($0).flatMap { String(data: $0, encoding: .utf8) }.flatMap(URL.init(string:)) }
     if !own.isEmpty { return own }
-    let folder = Copia.pasteFolder(store, e.id)
-    let pics = reps.compactMap { $0.first { $0.type == png && $0.file != nil } }
+    let folder = Copia.pasteFolder(store, e.id, toEdit: toEdit)
+    let pics = OpenWith.pictureItems(reps)
     guard !pics.isEmpty || forOpening else { return [] }
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     if !pics.isEmpty {
-        return pics.enumerated().map { k, r in
-            let dst = folder.appendingPathComponent((pics.count == 1 ? L("Image") : "\(L("Image")) \(k + 1)") + ".png")
-            try? FileManager.default.copyItem(at: store.dir.appendingPathComponent(r.file!), to: dst)
-            return dst
+        return pics.compactMap { p in
+            let dst = folder.appendingPathComponent(p.name)
+            return (try? FileManager.default.copyItem(at: store.dir.appendingPathComponent(p.rep.file!), to: dst)) != nil ? dst : nil
         }
     }
     let rtf = reps.first?.first { $0.type == NSPasteboard.PasteboardType.rtf.rawValue }
