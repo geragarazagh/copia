@@ -79,13 +79,13 @@ final class App: NSObject, NSApplicationDelegate {
             exit(3)
         }
         OpenWith.takeBack(store)
-        Copia.cleanPasteFolder(store, launch: true, held: trial ? [] : Copia.filesOnClipboard())
         panel = PanelController(store: store, monitor: monitor)
         queue = PasteQueue(store: store)
         queue.monitor = monitor
         monitor.settled = { [weak self] in self?.queue.clipboardRead() }
+        store.edited = { [weak self] _ in self?.queue.checkNext() }
         store.removed = { [weak self] ids in self?.queue.removed(ids) }
-        store.onDamage = { DispatchQueue.main.async { [weak self] in self?.panel.updateFacts(); self?.reloadSoon() } }
+        store.onDamage = { [weak self] in DispatchQueue.main.async { self?.panel.updateFacts(); self?.reloadSoon() } }
         // Read whole before anything is cleaned out of it by age.
         DispatchQueue.global(qos: .userInitiated).async { [weak self, dir = store.dir] in
             let bad = Store.isDamaged(in: dir)
@@ -93,6 +93,8 @@ final class App: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 if bad { self.store.setDamaged() }
                 self.cleanByAge()
+                // After it, so that the files made of what has just gone go too; an entry that cannot be read is not one that is gone.
+                if !self.store.damaged { Copia.cleanPasteFolder(self.store, launch: true, held: trial ? [] : Copia.filesOnClipboard()) }
             }
         }
         shelf = Shelf(queue: queue, store: store)

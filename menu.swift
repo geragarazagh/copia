@@ -214,7 +214,7 @@ func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false, toEdit: Bool
             let dst = folder.appendingPathComponent(p.name)
             return (try? FileManager.default.copyItem(at: store.dir.appendingPathComponent(p.rep.file!), to: dst)) != nil ? dst : nil
         }
-        if toEdit { OpenWith.handedOut(folder) }
+        if toEdit { OpenWith.handedOut(folder, e) }
         return made
     }
     // Several texts in one copy: all of them, as the preview shows them; the first one's styles stood for the whole.
@@ -222,11 +222,20 @@ func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false, toEdit: Bool
     // A password manager's copy names no file after itself: a name is seen in Finder and stays in its recents.
     let name = e.concealed ? "" : fileName(e.title, 40)
     let dst = folder.appendingPathComponent((name.isEmpty ? L("Text") : name) + (rtf != nil ? ".rtf" : ".txt"))
+    if let a = OpenWith.styledText(reps, store: store), a.containsAttachments(in: NSRange(location: 0, length: a.length)),
+       let w = a.rtfdFileWrapper(from: NSRange(location: 0, length: a.length), documentAttributes: [:]) {
+        // With its pictures: as .rtf they were gone from the file, and then from the entry it was saved back into.
+        let package = dst.deletingPathExtension().appendingPathExtension("rtfd")
+        if (try? w.write(to: package, options: .atomic, originalContentsURL: nil)) != nil {
+            if toEdit { OpenWith.handedOut(folder, e) }
+            return [package]
+        }
+    }
     if let rtf, let d = store.data(rtf) { try? d.write(to: dst) } else {
         let t = e.text.isEmpty && e.hasText ? store.text(e.id) : e.text
         try? Data(t.utf8).write(to: dst)
     }
-    if toEdit { OpenWith.handedOut(folder) }
+    if toEdit { OpenWith.handedOut(folder, e) }
     return [dst]
 }
 

@@ -27,8 +27,8 @@ final class Monitor {
     private var queue = DispatchQueue(label: "com.geragaraza.copia.read", qos: .userInitiated)
     private var reading = false
     /// An app that promised its data and hangs holds the read for as long as it hangs (over 70 s measured, no limit of macOS's
-    /// own), and nothing copied after it was recorded. After this long the read is left to itself, on a queue of its own, and
-    /// the next copy is read beside it; its own is lost, unless it comes before another is made.
+    /// own), and nothing copied after it was recorded. A read is left to itself, on a queue of its own, after a third of this when a
+    /// newer copy waits (its own data went with that one, and copies made meanwhile were lost but for the last), else after four times this.
     static var patience: TimeInterval = 5
     private var readingSince = Date.distantPast, readID = 0
     private var waiting: (Int, Date, String?)?
@@ -65,7 +65,8 @@ final class Monitor {
         let count = pb.changeCount, pb = pb, front = frontApp()
         let done = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var got: ReadResult = .empty
-        queue.async { got = Monitor.read(pb, count: count); done.signal() }
+        // Beside the read under way, not after it: that one may be waiting for an app that hangs.
+        DispatchQueue.global(qos: .userInitiated).async { got = Monitor.read(pb, count: count); done.signal() }
         guard done.wait(timeout: .now() + 1) == .success, case .copy(var s) = got else { return nil }
         if s.source == nil { s.source = front }
         return s
@@ -73,7 +74,7 @@ final class Monitor {
 
     func poll() {
         let c = pb.changeCount
-        if reading, Date().timeIntervalSince(readingSince) > (waiting == nil ? 4 : 1) * Self.patience { leaveRead() }
+        if reading, Date().timeIntervalSince(readingSince) > (waiting == nil ? 4 : 0.3) * Self.patience { leaveRead() }
         guard c != lastCount else { return }
         lastCount = c
         if c == ownCount { if !unread { settled() }; return }

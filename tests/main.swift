@@ -250,6 +250,23 @@ func dayTests() {
     try! withPic.rtfdFileWrapper(from: NSRange(location: 0, length: withPic.length), documentAttributes: [:])!.write(to: rf.deletingPathExtension().appendingPathExtension("rtfd"), options: .atomic, originalContentsURL: nil)
     try! fm.removeItem(at: rf)
     check(back() == [styled] && s.entry(styled)!.text == "bold text and " && s.reps(styled)[0].contains { $0.type == "com.apple.flat-rtfd" }, "a text with a picture put in comes back with it")
+    let again = entryFiles(s.entry(styled)!, store: s, forOpening: true, toEdit: true)[0]
+    check(again.pathExtension == "rtfd" && OpenWith.styledText(s.reps(styled), store: s)!.containsAttachments(in: NSRange(location: 0, length: 14)), "opened again, and shown, with its picture (\(again.lastPathComponent))")
+    // What an editor leaves beside the file is not the entry's; the same words saved again are no edit.
+    let c = put(Snapshot(items: [[Rep(type: str, data: Data("page words".utf8)), Rep(type: html, data: Data("<b>page words</b>".utf8))]], source: "com.apple.Safari"))
+    let cf = entryFiles(s.entry(c)!, store: s, forOpening: true, toEdit: true)[0]
+    try! Data("page words".utf8).write(to: cf, options: .atomic)
+    check(back().isEmpty && !s.hasOriginal(c) && s.reps(c)[0].contains { $0.type == html }, "typed, taken back and saved: the page's text keeps its HTML")
+    try! Data("backup".utf8).write(to: cf.appendingPathExtension("bak")); try! Data("backup".utf8).write(to: URL(fileURLWithPath: cf.path + "~"))
+    try! Data("other".utf8).write(to: cf.deletingLastPathComponent().appendingPathComponent("Export.txt"))
+    check(back().isEmpty && s.entry(c)!.text == "page words", "a backup and an export beside it are left alone")
+    // Edited here and saved there: both stay.
+    check(s.edit(c, plain: "edited in Copia", rtf: nil), "edited here"); try! Data("saved there".utf8).write(to: cf, options: .atomic)
+    let both = back()
+    check(both.count == 1 && both[0] != c && s.entry(both[0])!.text == "saved there" && s.entry(c)!.text == "edited in Copia", "and saved there: an entry of its own, neither lost")
+    try! Data("saved there again".utf8).write(to: cf, options: .atomic)
+    check(back() == both && s.entry(both[0])!.text == "saved there again", "the next save goes into that one")
+    check({ Copia.cleanPasteFolder(s, launch: false, now: Date(timeIntervalSinceNow: 5 * day)); return fm.fileExists(atPath: cf.path) }(), "its file stays while its app may have it open")
     // A password's files do not outlive a launch.
     var (sec, secIt) = prepare(textSnap("pass word"), dir: d)!; sec.concealed = true
     let sf = entryFiles(s.entry(s.add(sec, secIt))!, store: s, forOpening: true)[0], keepf = entryFiles(s.entry(pic)!, store: s)[0]
@@ -267,7 +284,8 @@ func dayTests() {
     tv.insertText("x", replacementRange: NSRange(location: 0, length: 0)); p.revertToOriginal()
     check(tv.string == "as copied" && !p.revertShown, "typed, then Revert: the text as it was (\(tv.string))")
     tv.textStorage!.addAttribute(.underlineStyle, value: 1, range: NSRange(location: 0, length: 2)); tv.didChangeText()
-    check(p.revertShown, "underlined by the Font menu: an edit"); p.revertToOriginal()
+    check(p.revertShown, "underlined by the Font menu: an edit"); p.save()
+    check(s.reps(t)[0].contains { $0.type == rtf }, "and is kept with the words"); p.revertToOriginal()
     tv.insertText("x", replacementRange: NSRange(location: 0, length: 0)); p.save()
     check(s.entry(t)!.text == "xas copied", "a real edit is kept")
     p.dismiss()
@@ -306,6 +324,10 @@ func dayTests() {
     check(pb.string(forType: .string) == "queue one", "then ⌘V pastes the first"); _ = wait(0.3) { false }
     sw = false; check(q.left == 1 && pb.string(forType: .string) == "queue two", "and the second follows"); _ = wait(0.3) { false }
     q.close()
+    q.cmdDown = { false }; q.sinceKey = { 100 }; q.sinceFlags = { 100 }; q.sinceClick = { 100 }; s.edited = { _ in q.checkNext() }
+    q.open(); q.add([one, two]); s.edit(one, plain: "queue one, corrected", rtf: nil)
+    check(pb.string(forType: .string) == "queue one, corrected", "edited while it waits: the new text is pasted"); q.close(); s.revert(one); s.edited = nil
+    q.cmdDown = { true }; q.sinceKey = { 0.001 }; q.sinceFlags = { 0.001 }; q.sinceClick = { 0.001 }
     v = false; sw = true; q.sinceSwitch = { 0.2 }
     q.open(); q.add([one, two]); _ = wait(0.05) { false }
     check(pb.string(forType: .string) == "queue one", "⌘V just after ⌘Tab, read when V is up again"); _ = wait(0.3) { false }

@@ -957,18 +957,20 @@ final class BrowserWindow: NSWindow, QLPreviewPanelDataSource, QLPreviewPanelDel
         // A minute later: its own Open With button may have handed the file to another app.
         let gone = concealed.flatMap { id in (files.removeValue(forKey: id)?.urls ?? []).filter { $0.path.contains("/paste/\(id)_") } }
         concealed = []
-        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { for u in gone { try? FileManager.default.removeItem(at: u.deletingLastPathComponent()) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+            for d in gone.map({ $0.deletingLastPathComponent() }) where OpenWith.saved(d).files.isEmpty && !OpenWith.worked(d) { try? FileManager.default.removeItem(at: d) }
+        }
     }
     private var concealed: Set<Int64> = []
 
     /// What Quick Look shows: the picked items in pick order, each as a real file (a text as a .txt or .rtf, made in
-    /// paste/, which lives 24 h); the one under the cursor first when it is picked.
+    /// paste/, which lives 24 h; Quick Look has an Open With button of its own, and what is saved there comes back: openwith.swift); the one under the cursor first when it is picked.
     func refreshPreviewItems() {
         previewURLs = []; previewIDs = []
         guard let o = owner else { return }
         for e in o.picked {
             var urls = files[e.id].flatMap { $0.digest == e.digest && $0.urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) } ? $0.urls : nil }
-            if urls == nil { urls = entryFiles(e, store: o.store, forOpening: true); files[e.id] = (e.digest, urls!) }
+            if urls == nil { urls = entryFiles(e, store: o.store, forOpening: true, toEdit: true); files[e.id] = (e.digest, urls!) }
             if e.concealed { concealed.insert(e.id) }
             previewURLs += urls!
             previewIDs += urls!.map { _ in e.id }

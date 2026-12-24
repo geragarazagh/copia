@@ -10,16 +10,24 @@ enum OpenWith {
     /// The folders of paste/ made for Open With: «<id>_open-<uuid>».
     static func isFolder(_ d: URL) -> Bool { d.lastPathComponent.contains("_open-") }
 
-    /// In each of them, how its files stood when they were handed out or last taken back: name, time and size. Not told by times
-    /// alone: a save a second after the last one is as much a save.
+    /// In each of them: how its files stood when they were handed out or last taken back (name, time and size; not told by times
+    /// alone: a save a second after the last one is as much a save), whose they are and what that entry held then.
+    private struct Note: Codable { var files: [String: String], entry: Int64, key: String, taken = false }
     private static let note = ".copia"
 
-    static func handedOut(_ d: URL) {
-        write(Dictionary(files(d).map { ($0.lastPathComponent, stamp($0)) }, uniquingKeysWith: { a, _ in a }), d)
+    static func handedOut(_ d: URL, _ e: Entry) {
+        write(Note(files: Dictionary(files(d).map { ($0.lastPathComponent, stamp($0)) }, uniquingKeysWith: { a, _ in a }), entry: e.id, key: held(e)), d)
     }
-    private static func write(_ n: [String: String], _ d: URL) {
+    private static func write(_ n: Note, _ d: URL) {
         try? JSONEncoder().encode(n).write(to: d.appendingPathComponent(note), options: .atomic)
     }
+    private static func read(_ d: URL) -> Note? {
+        (try? Data(contentsOf: d.appendingPathComponent(note))).flatMap { try? JSONDecoder().decode(Note.self, from: $0) }
+    }
+    private static func held(_ e: Entry) -> String { e.key ?? e.digest }
+
+    /// Something saved here was taken back: the person works in it, and its app may still have it open.
+    static func worked(_ d: URL) -> Bool { read(d)?.taken == true }
 
     private static func files(_ d: URL) -> [URL] {
         (try? FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
@@ -36,9 +44,17 @@ enum OpenWith {
 
     /// Files of the folder saved since, and when the last of them was.
     static func saved(_ d: URL) -> (files: [URL], last: Date?) {
-        let known = (try? Data(contentsOf: d.appendingPathComponent(note))).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
-        let new = files(d).filter { known[$0.lastPathComponent] != stamp($0) }
+        guard let n = read(d) else { return ([], nil) }
+        let new = files(d).filter { n.files[$0.lastPathComponent] != stamp($0) }
         return (new, new.map { look($0).0 }.max())
+    }
+
+    /// One of the files handed out, or a text saved under its name as another kind (TextEdit makes .rtf an .rtfd when a picture is
+    /// put in). An editor's backup, an export or a copy saved beside it is not the entry's: the backup is the text as it was.
+    private static func ours(_ u: URL, _ n: Note) -> Bool {
+        let kinds: Set<String> = ["txt", "rtf", "rtfd"], name = u.lastPathComponent as NSString
+        return n.files[name as String] != nil || kinds.contains(name.pathExtension.lowercased())
+            && n.files.keys.contains { ($0 as NSString).deletingPathExtension == name.deletingPathExtension && kinds.contains(($0 as NSString).pathExtension) }
     }
 
     /// What could not be read is not read again until it is saved again.
@@ -51,43 +67,75 @@ enum OpenWith {
         let root = store.dir.appendingPathComponent("paste")
         var changed: [Int64] = [], soon = false
         for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] where name.contains("_open-") {
-            let d = root.appendingPathComponent(name), new = saved(d).files
-            guard !new.isEmpty, let id = Int64(name.prefix { $0 != "_" }) else { continue }
-            var took = false
-            for u in new {
+            let d = root.appendingPathComponent(name)
+            guard var n = read(d) else { continue }
+            for u in saved(d).files.filter({ ours($0, n) }).sorted(by: { look($0).0 < look($1).0 }) {
                 if now.timeIntervalSince(look(u).0) < 0.5 { soon = true; continue }
                 let s = stamp(u)
-                guard unreadable[u.path] != s, let e = store.entry(id) else { continue }
-                if take(u, e, store) { took = true } else { unreadable[u.path] = s }
+                guard unreadable[u.path] != s, let e = store.entry(n.entry) else { continue }
+                switch take(u, e, changedSince: held(e) != n.key, store) {
+                case .unreadable: unreadable[u.path] = s; continue
+                case .refused: continue   // a full disk: tried again
+                case .same: break
+                case .into(let id):
+                    changed.append(id)
+                    n.entry = id
+                    if let e = store.entry(id) { n.key = held(e) }
+                }
+                n.files[u.lastPathComponent] = s
+                n.taken = true
+                write(n, d)
             }
-            guard took else { continue }
-            var known = [String: String]()
-            for u in files(d) where unreadable[u.path] != stamp(u) && now.timeIntervalSince(look(u).0) >= 0.5 { known[u.lastPathComponent] = stamp(u) }
-            write(known, d)
-            changed.append(id)
         }
         return (changed, soon)
     }
 
-    /// True when the file's content is the entry's now.
-    private static func take(_ u: URL, _ e: Entry, _ store: Store) -> Bool {
+    private enum Taken { case into(Int64), same, unreadable, refused }
+
+    /// Puts the file's content into its entry. The same content saved again changes nothing: it cost a page's text its HTML. When
+    /// the entry has been edited or reverted here since the file was handed out, or copied anew, neither text is thrown away: the saved one is an entry
+    /// of its own from then on.
+    private static func take(_ u: URL, _ e: Entry, changedSince: Bool, _ store: Store) -> Taken {
+        func apart(_ reps: [Rep]) -> Taken {
+            guard let (new, items) = prepare(Snapshot(items: [reps], source: e.app, concealed: e.concealed), dir: store.dir) else { return .refused }
+            let id = store.add(new, items)
+            return id == 0 ? .refused : .into(id)
+        }
         if e.kind == .image {
             guard let d = try? Data(contentsOf: u), let png = d.starts(with: [0x89, 0x50, 0x4E, 0x47]) ? d : pngData(d),
-                  let src = CGImageSourceCreateWithData(png as CFData, nil), CGImageSourceCreateImageAtIndex(src, 0, nil) != nil,
-                  let item = pictureItems(store.reps(e.id)).first(where: { $0.name == u.lastPathComponent })?.item else { return false }
-            return store.editPicture(e.id, item: item, png: png)
+                  let src = CGImageSourceCreateWithData(png as CFData, nil), CGImageSourceCreateImageAtIndex(src, 0, nil) != nil else { return .unreadable }
+            if changedSince { return apart([Rep(type: NSPasteboard.PasteboardType.png.rawValue, data: png)]) }
+            guard let p = pictureItems(store.reps(e.id)).first(where: { $0.name == u.lastPathComponent }) else { return .unreadable }
+            if store.data(p.rep) == png { return .same }
+            return store.editPicture(e.id, item: p.item, png: png) ? .into(e.id) : .refused
         }
-        guard e.kind != .files else { return false }
-        let ext = u.pathExtension.lowercased()
-        if ext == "rtf" || ext == "rtfd" {   // TextEdit makes the second of the first when a picture is put in
-            guard let a = try? NSAttributedString(url: u, options: [.documentType: ext == "rtf" ? NSAttributedString.DocumentType.rtf : .rtfd], documentAttributes: nil), a.length > 0 else { return false }
-            let all = NSRange(location: 0, length: a.length)
-            return store.edit(e.id, plain: a.string.replacingOccurrences(of: "\u{FFFC}", with: ""), rtf: a.rtf(from: all, documentAttributes: [:]),
-                              rtfd: ext == "rtfd" ? a.rtfd(from: all, documentAttributes: [:]) : nil)
+        guard e.kind != .files else { return .unreadable }
+        let ext = u.pathExtension.lowercased(), str = NSPasteboard.PasteboardType.string.rawValue, rtfType = NSPasteboard.PasteboardType.rtf.rawValue
+        if ext == "rtf" || ext == "rtfd" {
+            guard let a = try? NSAttributedString(url: u, options: [.documentType: ext == "rtf" ? NSAttributedString.DocumentType.rtf : .rtfd], documentAttributes: nil), a.length > 0 else { return .unreadable }
+            let all = NSRange(location: 0, length: a.length), plain = a.string.replacingOccurrences(of: "\u{FFFC}", with: "")
+            let rtf = a.rtf(from: all, documentAttributes: [:]), rtfd = ext == "rtfd" ? a.rtfd(from: all, documentAttributes: [:]) : nil
+            if !changedSince, let now = styledText(store.reps(e.id), store: store), a.isEqual(to: now) { return .same }
+            if changedSince {
+                return apart([Rep(type: str, data: Data(plain.utf8))] + (rtf.map { [Rep(type: rtfType, data: $0)] } ?? []) + (rtfd.map { [Rep(type: flatRTFD, data: $0)] } ?? []))
+            }
+            return store.edit(e.id, plain: plain, rtf: rtf, rtfd: rtfd) ? .into(e.id) : .refused
         }
         var enc = String.Encoding.utf8
-        guard let t = (try? String(contentsOf: u, encoding: .utf8)) ?? (try? String(contentsOf: u, usedEncoding: &enc)), !t.isEmpty else { return false }
-        return store.edit(e.id, plain: t, rtf: nil)
+        guard let t = (try? String(contentsOf: u, encoding: .utf8)) ?? (try? String(contentsOf: u, usedEncoding: &enc)), !t.isEmpty else { return .unreadable }
+        if t == e.text { return .same }
+        if changedSince { return apart([Rep(type: str, data: Data(t.utf8))]) }
+        return store.edit(e.id, plain: t, rtf: nil) ? .into(e.id) : .refused
+    }
+
+    static let flatRTFD = "com.apple.flat-rtfd"
+
+    /// The styled text of a copy: with its pictures when it has some, else its RTF. Nil for one without styles, or made of several.
+    static func styledText(_ reps: [[Rep]], store: Store) -> NSAttributedString? {
+        guard reps.count == 1 else { return nil }
+        func data(_ type: String) -> Data? { reps[0].first { $0.type == type }.flatMap(store.data) }
+        if let d = data(flatRTFD), let a = NSAttributedString(rtfd: d, documentAttributes: nil), a.containsAttachments(in: NSRange(location: 0, length: a.length)) { return a }
+        return data(NSPasteboard.PasteboardType.rtf.rawValue).flatMap { NSAttributedString(rtf: $0, documentAttributes: nil) }
     }
 
     /// The pictures of an entry with the names their files get (entryFiles) and the item each belongs to.

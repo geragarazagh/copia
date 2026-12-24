@@ -199,11 +199,12 @@ enum Copia {
         let keep = Set(held.map { $0.deletingLastPathComponent().lastPathComponent })
         for d in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey])) ?? [] where !keep.contains(d.lastPathComponent) {
             let v = try? d.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
-            // An open one lives a day from the last save taken back, which touches its folder.
+            // One worked in lives a month from the last save taken back, which touches its folder: its document may be open for
+            // days, and with the folder gone the next save went nowhere.
             let made = max(v?.creationDate ?? .distantPast, OpenWith.isFolder(d) ? v?.contentModificationDate ?? .distantPast : .distantPast)
             if let saved = written(d), now.timeIntervalSince(saved) < 30 * 86400 { continue }
             let e = launch ? Int64(d.lastPathComponent.prefix { $0 != "_" }).flatMap(store.entry) : nil
-            if launch && (e == nil || e!.concealed) || now.timeIntervalSince(made) > 24 * 3600 { try? fm.removeItem(at: d) }
+            if launch && (e == nil || e!.concealed) || now.timeIntervalSince(made) > (OpenWith.isFolder(d) && OpenWith.worked(d) ? 30 : 1) * 86400 { try? fm.removeItem(at: d) }
         }
     }
 

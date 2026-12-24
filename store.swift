@@ -521,6 +521,14 @@ final class Store {
     /// Entries just deleted (the app takes them out of the paste queue).
     var removed: (([Int64]) -> Void)?
 
+    /// An entry's content was edited or put back as it was copied (the paste queue may hold it).
+    var edited: ((Int64) -> Void)?
+    private func changeContent(_ id: Int64, _ statements: () -> Void) -> Bool {
+        let ok = change(statements)
+        if ok { edited?(id) }
+        return ok
+    }
+
     /// Entries just put back from Recently Deleted (the app reads their pictures if they were never read).
     var restored: (([Int64]) -> Void)?
 
@@ -634,7 +642,7 @@ final class Store {
     @discardableResult
     func edit(_ id: Int64, plain: String, rtf: Data?, rtfd: Data? = nil) -> Bool {
         guard let old = entry(id) else { return false }
-        return change {
+        return changeContent(id) {
             if !hasOriginal(id) { run("INSERT INTO originals SELECT entry, item, type, data, file FROM reps WHERE entry = ?", [id]) }
             // The preview shows every text of a copy made of several, and what it saves is all of it.
             run("DELETE FROM reps WHERE entry = ?", [id])
@@ -651,7 +659,7 @@ final class Store {
         guard let old = entry(id) else { return false }
         let name = "images/" + sha(png) + ".png", u = dir.appendingPathComponent(name)
         guard FileManager.default.fileExists(atPath: u.path) || writeFile(png, to: u) else { return false }
-        return change {
+        return changeContent(id) {
             if !hasOriginal(id) { run("INSERT INTO originals SELECT entry, item, type, data, file FROM reps WHERE entry = ?", [id]) }
             // Its picture alone: words copied beside the old one may no longer be what it shows.
             run("DELETE FROM reps WHERE entry = ? AND item = ?", [id, item])
@@ -668,7 +676,7 @@ final class Store {
     @discardableResult
     func revert(_ id: Int64) -> Bool {
         guard hasOriginal(id), let old = entry(id) else { return false }
-        return change {
+        return changeContent(id) {
             run("DELETE FROM reps WHERE entry = ?", [id])
             run("INSERT INTO reps SELECT entry, item, type, data, file FROM originals WHERE entry = ?", [id])
             run("DELETE FROM originals WHERE entry = ?", [id])

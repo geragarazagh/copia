@@ -47,6 +47,7 @@ defaults read /Applications/Copia.app/Contents/Info CFBundleShortVersionString
 5. **Check status and every setting**:
    ```sh
    copia-cli status --json
+   # databaseDamaged true: the history file is damaged and some entries cannot be read; nothing is cleaned out by age then. Tell the user.
    ```
 6. **Everything else the window does** (`copia-cli --help` lists it): `paste ID...` into the app in front (Copia running and allowed in Accessibility; `allow-paste` asks for it), `delete`, `restore`, `erase ... --yes`, `edit ID TEXT`, `revert ID`, `show`, `window [PANE]`, `queue`, `key ...`, `position`, `order`, `keep`, `login`, `start`, `stop`, `update`. Destructive commands (`erase`, `delete --all`, a shorter `keep`) need `--yes`: ask the user first.
 

@@ -167,9 +167,11 @@ final class PasteQueue: NSObject {
         place()
     }
 
-    /// The next item may have been deleted by another program (copia-cli, the hourly purge).
+    /// The next item may have been deleted by another program (copia-cli, the hourly purge), or edited while its promise stands on
+    /// the clipboard: promised anew, or the next ⌘V gave the text as it was.
     func checkNext() {
-        guard isOpen, let n = nextID, store.entry(n).map({ $0.deleted != nil }) ?? true else { return }
+        guard isOpen, let n = nextID else { return }
+        if let e = store.entry(n), e.deleted == nil, pasting || pb.changeCount != placedCount || ready?.digest == e.digest { return }
         place()
     }
 

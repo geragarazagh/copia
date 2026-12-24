@@ -456,8 +456,7 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
             return NSAttributedString(string: e.text.isEmpty && e.hasText ? store.text(e.id) : e.text,
                                       attributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.labelColor])
         }
-        if let r = reps.first(where: { $0.type == NSPasteboard.PasteboardType.rtf.rawValue }), let d = store.data(r),
-           let a = NSAttributedString(rtf: d, documentAttributes: nil) { return a }
+        if let a = OpenWith.styledText(items, store: store) { return a }
         let plain = reps.first { $0.type == NSPasteboard.PasteboardType.string.rawValue }.flatMap(store.data)
             .flatMap { String(data: $0, encoding: .utf8) } ?? (e.text.isEmpty && e.hasText ? store.text(e.id) : e.text)
         return NSAttributedString(string: plain, attributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.labelColor])
@@ -530,7 +529,9 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         guard changed, let e = entry, let tv = textView, let ts = tv.textStorage else { return }
         let styled = hasStyle(ts) || store.reps(e.id).first?.contains { $0.type == NSPasteboard.PasteboardType.rtf.rawValue } == true
         let rtf = styled ? ts.rtf(from: NSRange(location: 0, length: ts.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]) : nil
-        guard store.edit(e.id, plain: tv.string, rtf: rtf) else {
+        // The pictures in a text go back with it.
+        let all = NSRange(location: 0, length: ts.length), rtfd = ts.containsAttachments(in: all) ? ts.rtfd(from: all, documentAttributes: [:]) : nil
+        guard store.edit(e.id, plain: rtfd == nil ? tv.string : tv.string.replacingOccurrences(of: "\u{FFFC}", with: ""), rtf: rtf, rtfd: rtfd) else {
             panel?.note(L("The edit was not kept: it could not be written to the disk"))
             return
         }
@@ -544,6 +545,9 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
 
     private func hasStyle(_ s: NSTextStorage) -> Bool {
         var found = false
+        for key in [NSAttributedString.Key.underlineStyle, .strikethroughStyle] {   // the Font menu's Underline
+            s.enumerateAttribute(key, in: NSRange(location: 0, length: s.length)) { v, _, stop in if (v as? Int ?? 0) != 0 { found = true; stop.pointee = true } }
+        }
         s.enumerateAttribute(.font, in: NSRange(location: 0, length: s.length)) { v, _, stop in
             if let f = v as? NSFont, !f.fontDescriptor.symbolicTraits.intersection([.bold, .italic]).isEmpty { found = true; stop.pointee = true }
         }
