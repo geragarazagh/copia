@@ -91,44 +91,44 @@ final class Store {
             let cols = Set(query("PRAGMA table_info(entries)", [], { colText($0, 1) ?? "" }))
             if !cols.contains("ckey") { try exec("ALTER TABLE entries ADD COLUMN ckey TEXT") }
             try exec("CREATE INDEX IF NOT EXISTS entries_ckey ON entries(ckey)")
-            run("BEGIN")
-            for id in query("SELECT id FROM entries", [], { int($0, 0) }) {
-                let k = contentKey(reps(id)) { self.data($0) }
-                run("UPDATE entries SET ckey = ? WHERE id = ?", [k, id])
+            try renew {
+                for id in query("SELECT id FROM entries", [], { int($0, 0) }) {
+                    let k = contentKey(reps(id)) { self.data($0) }
+                    run("UPDATE entries SET ckey = ? WHERE id = ?", [k, id])
+                }
+                mergeTwins()
+                run("PRAGMA user_version = 3")
             }
-            mergeTwins()
-            run("PRAGMA user_version = 3")
-            run("COMMIT")
         }
         // Version 4 (2026-11-28): character counts on entries and folded search blobs in search_text so list views
         // never hold full texts or folded buffers in RAM.
         if query("PRAGMA user_version", [], { int($0, 0) }).first ?? 0 < 4 {
             let cols = Set(query("PRAGMA table_info(entries)", [], { colText($0, 1) ?? "" }))
             if !cols.contains("chars") { try exec("ALTER TABLE entries ADD COLUMN chars INTEGER NOT NULL DEFAULT 0") }
-            run("BEGIN")
-            for e in entries(where: "1 = 1", [], includeText: true) {
-                let ch = e.text.count
-                run("UPDATE entries SET chars = ? WHERE id = ?", [ch, e.id])
-                run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)",
-                    [e.id, Data(fold(e.searchable(shownTitle(e))))])
+            try renew {
+                for e in entries(where: "1 = 1", [], includeText: true) {
+                    let ch = e.text.count
+                    run("UPDATE entries SET chars = ? WHERE id = ?", [ch, e.id])
+                    run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)",
+                        [e.id, Data(fold(e.searchable(shownTitle(e))))])
+                }
+                run("PRAGMA user_version = 4")
             }
-            run("PRAGMA user_version = 4")
-            run("COMMIT")
         }
         // Version 5 (2026-12-22): a titled link's key holds its address too (contentKey), so kept ones take the new key.
         if query("PRAGMA user_version", [], { int($0, 0) }).first ?? 0 < 5 {
-            run("BEGIN")
-            for (id, url) in query("SELECT id, url FROM entries WHERE kind = 'link' AND url IS NOT NULL", [], { (int($0, 0), colText($0, 1) ?? "") }) {
-                guard let k = contentKey(reps(id), data: { self.data($0) }) else { continue }
-                run("UPDATE entries SET ckey = ? WHERE id = ?", [linkKey(k, url), id])
+            try renew {
+                for (id, url) in query("SELECT id, url FROM entries WHERE kind = 'link' AND url IS NOT NULL", [], { (int($0, 0), colText($0, 1) ?? "") }) {
+                    guard let k = contentKey(reps(id), data: { self.data($0) }) else { continue }
+                    run("UPDATE entries SET ckey = ? WHERE id = ?", [linkKey(k, url), id])
+                }
+                run("PRAGMA user_version = 5")
             }
-            run("PRAGMA user_version = 5")
-            run("COMMIT")
         }
         // Version 6 (2026-12-22): copies 1Password marked its own way are concealed, and a table or a note kept with its
         // picture is called by its words: those kept before have it too.
         if query("PRAGMA user_version", [], { int($0, 0) }).first ?? 0 < 6 {
-            change {
+            try renew {
                 for m in concealedMarkers { run("UPDATE entries SET concealed = 1 WHERE id IN (SELECT entry FROM reps WHERE type = ?)", [m]) }
                 for e in entries(where: "kind = 'image' AND chars > 0", [], includeText: true) {
                     let title = shownTitle(e)
@@ -137,6 +137,15 @@ final class Store {
                     run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)", [e.id, Data(fold(e.searchable(title)))])
                 }
                 run("PRAGMA user_version = 6")
+            }
+        }
+        // Version 7 (2026-12-24): the page a text or a picture was copied from is no part of its key (prepare); the twins that
+        // made become one, as a copy made today would be.
+        if query("PRAGMA user_version", [], { int($0, 0) }).first ?? 0 < 7 {
+            try renew {
+                run("UPDATE entries SET ckey = substr(ckey, 1, instr(ckey, '|') - 1) WHERE kind IN ('text', 'image') AND instr(ckey, '|') > 0")
+                mergeTwins()
+                run("PRAGMA user_version = 7")
             }
         }
         topID = query("SELECT MAX(id) FROM entries", [], { int($0, 0) }).first ?? 0
@@ -227,6 +236,12 @@ final class Store {
     }
     private var failed = false   // a statement of the open transaction did not go through
 
+    /// A new version of the kept history, all of it or none: a statement refused by a full disk left the rest committed under the
+    /// new version, and it was never tried again. The app says why it cannot open (main.swift); the next start tries anew.
+    private func renew(_ statements: () -> Void) throws {
+        guard change(statements) else { throw StoreError(message: "The history could not be brought up to date: \(String(cString: sqlite3_errmsg(db)))") }
+    }
+
     /// Several statements as one change; true when all of it is in the database.
     @discardableResult
     private func change(_ statements: () -> Void) -> Bool {
@@ -316,14 +331,16 @@ final class Store {
     }
 
     /// The two windows' search: what was typed, or, when nothing holds it, the first of its `readings` on the other keyboard
-    /// layouts that something does (layouts.swift); `query` is the one that found, for marking the match.
-    func find(_ typed: String, readings: (String) -> [String]) -> (query: String, hits: Set<Int64>, byPicture: Set<Int64>) {
+    /// layouts that something does (layouts.swift); `query` is the one that found, for marking the match. `among`: the entries
+    /// the window lists: a match in Recently Deleted alone kept the other layouts from being tried, and the list stood empty.
+    func find(_ typed: String, among: Set<Int64>? = nil, readings: (String) -> [String]) -> (query: String, hits: Set<Int64>, byPicture: Set<Int64>) {
         let q = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        func seen(_ hits: Set<Int64>) -> Bool { among.map { !hits.isDisjoint(with: $0) } ?? !hits.isEmpty }
         let (hits, byPicture) = searchWithPictures(q)
-        if !hits.isEmpty || q.isEmpty { return (q, hits, byPicture) }
+        if q.isEmpty || seen(hits) { return (q, hits, byPicture) }
         for t in readings(q) {
             let (hits, byPicture) = searchWithPictures(t)
-            if !hits.isEmpty { return (t, hits, byPicture) }
+            if seen(hits) { return (t, hits, byPicture) }
         }
         return (q, [], [])
     }
@@ -487,10 +504,18 @@ final class Store {
     func purge(now: Date = Date()) -> Bool {
         let t = now.timeIntervalSince1970
         let before = sqlite3_total_changes(db)
-        defer { run("PRAGMA incremental_vacuum") }
+        // What goes with time goes as thoroughly as by hand (erase): the words stayed in the file's free pages.
+        run("PRAGMA secure_delete = ON")
+        defer {
+            run("PRAGMA incremental_vacuum")
+            run("PRAGMA secure_delete = FAST")
+            if sqlite3_total_changes(db) != before { run("PRAGMA wal_checkpoint(TRUNCATE)") }
+        }
         run("DELETE FROM entries WHERE deleted IS NOT NULL AND deleted < ?", [t - recentlyDeletedDays * 86400])
         // A setting that could not be read is not «30 days»: nothing goes by it.
         guard let kept = queryAll("SELECT value FROM settings WHERE key = 'keep'", [], { colText($0, 0) }) else { return sqlite3_total_changes(db) != before }
+        // Nor is a period this version does not know (a newer Copia's).
+        if !kept.isEmpty, kept[0].flatMap(Keep.init) == nil { return sqlite3_total_changes(db) != before }
         if let s = (kept.first.flatMap { $0.flatMap(Keep.init) } ?? .days30).seconds {
             run("DELETE FROM entries WHERE deleted IS NULL AND copied < ?", [t - s])
             run("DELETE FROM entries WHERE deleted IS NOT NULL AND deleted < ?", [t - s])   // deletedDays

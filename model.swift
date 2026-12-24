@@ -206,7 +206,9 @@ func prepare(_ s: Snapshot, dir: URL, at date: Date = Date()) -> (Entry, [[Rep]]
         e.title = L("Data")
         e.bytes = items.flatMap { $0 }.reduce(0) { $0 + ($1.data?.count ?? 0) }
     }
-    if let u = e.url, let k = e.key { e.key = linkKey(k, u) }
+    // A link's address only: a text's or a picture's page is where it came from, not what it is, and with it in the key the
+    // same words copied in Safari and in Notes were two entries.
+    if e.kind == .link, let u = e.url, let k = e.key { e.key = linkKey(k, u) }
     e.chars = e.text.count
     return (e, items)
 }
