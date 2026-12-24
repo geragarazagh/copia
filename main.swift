@@ -68,7 +68,12 @@ let dataDir = arg("--data").map { URL(fileURLWithPath: $0) }
     ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/copia")
 
 let store: Store
-do { store = try Store(dir: dataDir) } catch {
+do {
+    do { store = try Store(dir: dataDir) } catch {
+        guard Store.mend(in: dataDir) else { throw error }   // damaged past opening, and the day's copy is there
+        store = try Store(dir: dataDir)
+    }
+} catch {
     FileHandle.standardError.write(Data("Cannot open \(dataDir.path): \(error)\n".utf8))
     if arg("--data") == nil {   // the real app: it quit without a word (a trial or a test only prints)
         let a = NSAlert()

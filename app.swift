@@ -78,6 +78,7 @@ final class App: NSObject, NSApplicationDelegate {
             FileHandle.standardError.write(Data("No display \(trialDisplay!): not opening anything\n".utf8))
             exit(3)
         }
+        Store.dropHalves(in: store.dir)
         OpenWith.takeBack(store)
         panel = PanelController(store: store, monitor: monitor)
         queue = PasteQueue(store: store)
@@ -85,16 +86,17 @@ final class App: NSObject, NSApplicationDelegate {
         monitor.settled = { [weak self] in self?.queue.clipboardRead() }
         store.edited = { [weak self] _ in self?.queue.checkNext() }
         store.removed = { [weak self] ids in self?.queue.removed(ids) }
-        store.onDamage = { [weak self] in DispatchQueue.main.async { self?.panel.updateFacts(); self?.reloadSoon() } }
+        store.onDamage = { [weak self] in DispatchQueue.main.async { self?.mend() } }
         // Read whole before anything is cleaned out of it by age.
         DispatchQueue.global(qos: .userInitiated).async { [weak self, dir = store.dir] in
             let bad = Store.isDamaged(in: dir)
             DispatchQueue.main.async {
                 guard let self else { return }
-                if bad { self.store.setDamaged() }
+                if bad { self.store.setDamaged(); self.mend() }
                 let settled = self.cleanByAge()
                 // After it, so that the files made of what has just gone go too; an entry that cannot be read is not one that is gone.
                 if !self.store.damaged { Copia.cleanPasteFolder(self.store, launch: true, held: trial ? [] : Copia.filesOnClipboard(), byAge: settled) }
+                self.copyIfDue()
             }
         }
         shelf = Shelf(queue: queue, store: store)
@@ -216,6 +218,27 @@ final class App: NSObject, NSApplicationDelegate {
             let settled = cleanByAge()
             // An open queue's own promise is not read: reading it counts as a paste.
             Copia.cleanPasteFolder(store, launch: false, held: queue.isOpen ? queue.promisedFiles : Copia.filesOnClipboard(), byAge: settled)
+            copyIfDue()
+        }
+    }
+
+    /// A damaged history file is put right from the day's copy; without one both windows say that it is damaged.
+    private func mend() {
+        if store.damaged, store.mend() { queue.checkNext() }
+        panel.updateFacts()
+        reloadSoon()
+    }
+
+    private var copying = false
+    private func copyIfDue() {
+        guard !copying, store.copyDue() else { return }
+        copying = true
+        DispatchQueue.global(qos: .utility).async { [weak self, dir = store.dir] in
+            let made = Store.writeCopy(in: dir)
+            DispatchQueue.main.async {
+                self?.copying = false
+                if made { self?.store.keepCopy() }
+            }
         }
     }
 

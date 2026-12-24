@@ -42,6 +42,17 @@ final class Store {
                                    attributes: [.posixPermissions: 0o700])   // a history holds passwords too
         }
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)   // also when the folder was there
+        // No base and a copy of it: the history was thrown away by hand, and must not live on in the copy.
+        if !fm.fileExists(atPath: dir.appendingPathComponent("copia.sqlite").path) { Store.dropCopies(in: dir) }
+        try open()
+        try bringUpToDate()
+        topID = query("SELECT MAX(id) FROM entries", [], { int($0, 0) }).first ?? 0
+        // Files made of an entry erased in an earlier run still stand in paste/ under its id, open in another app maybe: given
+        // to a new copy, that id would have what is saved there written over it (openwith.swift).
+        for f in (try? fm.contentsOfDirectory(atPath: dir.appendingPathComponent("paste").path)) ?? [] { topID = max(topID, OpenWith.owner(dir.appendingPathComponent("paste/" + f)) ?? 0, Int64(f.prefix { $0 != "_" }) ?? 0) }
+    }
+
+    private func open() throws {
         let path = dir.appendingPathComponent("copia.sqlite").path
         guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
             throw StoreError(message: String(cString: sqlite3_errmsg(db)))
@@ -58,6 +69,9 @@ final class Store {
         try exec("PRAGMA foreign_keys = ON")
         try exec("PRAGMA journal_size_limit = 4194304")
         try exec("PRAGMA mmap_size = 67108864")
+    }
+
+    private func bringUpToDate() throws {
         try exec("""
             CREATE TABLE IF NOT EXISTS entries(
               id INTEGER PRIMARY KEY, copied REAL NOT NULL, app TEXT, kind TEXT NOT NULL, title TEXT NOT NULL,
@@ -151,14 +165,11 @@ final class Store {
                 run("PRAGMA user_version = 7")
             }
         }
-        topID = query("SELECT MAX(id) FROM entries", [], { int($0, 0) }).first ?? 0
-        // Files made of an entry erased in an earlier run still stand in paste/ under its id, open in another app maybe: given
-        // to a new copy, that id would have what is saved there written over it (openwith.swift).
-        for f in (try? fm.contentsOfDirectory(atPath: dir.appendingPathComponent("paste").path)) ?? [] { topID = max(topID, OpenWith.owner(dir.appendingPathComponent("paste/" + f)) ?? 0, Int64(f.prefix { $0 != "_" }) ?? 0) }
     }
 
     /// The database file is damaged: SQLite then gives fewer rows and no word of it, and the history just looked shorter. Told in
     /// both windows and `copia-cli status`; nothing is cleaned out by age meanwhile, so that what can be saved still is there.
+    private var mendings = 0
     private(set) var damaged = false { didSet { if damaged && !oldValue { onDamage() } } }
     var onDamage: () -> Void = {}
     static let damageNote = L("The history file is damaged: some copies cannot be read")
@@ -166,10 +177,11 @@ final class Store {
 
     /// Whether the database file reads whole; on a connection of its own, for any thread (140 MB: 0.07 s). Only SQLite's word that
     /// it is damaged counts, not a lock or a file that is not there.
-    static func isDamaged(in dir: URL) -> Bool {
+    static func isDamaged(in dir: URL) -> Bool { isDamaged(dir.appendingPathComponent("copia.sqlite")) }
+    private static func isDamaged(_ file: URL) -> Bool {
         var ro: OpaquePointer?, s: OpaquePointer?
         defer { sqlite3_finalize(s); sqlite3_close_v2(ro) }
-        guard sqlite3_open_v2(dir.appendingPathComponent("copia.sqlite").path, &ro, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else { return false }
+        guard sqlite3_open_v2(file.path, &ro, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else { return false }
         sqlite3_busy_timeout(ro, 3000)
         guard sqlite3_prepare_v2(ro, "PRAGMA quick_check(1)", -1, &s, nil) == SQLITE_OK else { return broken(sqlite3_errcode(ro)) }
         let rc = sqlite3_step(s)
@@ -560,21 +572,26 @@ final class Store {
         guard !damaged else { return false }
         let t = now.timeIntervalSince1970
         let before = sqlite3_total_changes(db)
+        var gone: [Int64] = []
+        func go(_ which: String, _ args: [Any?]) {
+            gone += query("SELECT id FROM entries WHERE " + which, args, { int($0, 0) })
+            run("DELETE FROM entries WHERE " + which, args)
+        }
         // What goes with time goes as thoroughly as by hand (erase): the words stayed in the file's free pages.
         run("PRAGMA secure_delete = ON")
         defer {
             run("PRAGMA incremental_vacuum")
             run("PRAGMA secure_delete = FAST")
-            if sqlite3_total_changes(db) != before { run("PRAGMA wal_checkpoint(TRUNCATE)") }
+            if sqlite3_total_changes(db) != before { run("PRAGMA wal_checkpoint(TRUNCATE)"); outOfCopy(gone) }
         }
-        run("DELETE FROM entries WHERE deleted IS NOT NULL AND deleted < ?", [t - recentlyDeletedDays * 86400])
+        go("deleted IS NOT NULL AND deleted < ?", [t - recentlyDeletedDays * 86400])
         // A setting that could not be read is not «30 days»: nothing goes by it.
         guard let kept = queryAll("SELECT value FROM settings WHERE key = 'keep'", [], { colText($0, 0) }) else { return sqlite3_total_changes(db) != before }
         // Nor is a period this version does not know (a newer Copia's).
         if !kept.isEmpty, kept[0].flatMap(Keep.init) == nil { return sqlite3_total_changes(db) != before }
         if let s = (kept.first.flatMap { $0.flatMap(Keep.init) } ?? .days30).seconds {
-            run("DELETE FROM entries WHERE deleted IS NULL AND copied < ?", [t - s])
-            run("DELETE FROM entries WHERE deleted IS NOT NULL AND deleted < ? AND deleted >= ?", [t - s, deletedFollows])   // deletedDays
+            go("deleted IS NULL AND copied < ?", [t - s])
+            go("deleted IS NOT NULL AND deleted < ? AND deleted >= ?", [t - s, deletedFollows])   // deletedDays
         }
         let went = sqlite3_total_changes(db) != before
         cleanFiles(now: now)
@@ -620,6 +637,7 @@ final class Store {
         run("PRAGMA secure_delete = ON")
         defer { run("PRAGMA secure_delete = FAST") }
         guard change({ run("DELETE FROM entries WHERE deleted IS NOT NULL AND id IN (\(list))") }) else { return false }
+        outOfCopy(ids)
         for f in files {
             // Nil: could not be read, and then the file stays for the purge.
             let users = queryAll("""
@@ -709,6 +727,190 @@ final class Store {
         run("INSERT OR REPLACE INTO search_text(entry, folded) VALUES (?, ?)", [id, Data(fold(e.searchable(shownTitle(e))))])
         if e.kind == .link { run("UPDATE entries SET thumb = ? WHERE id = ?", [e.thumb, id]) }
         if e.kind == .image { run("UPDATE entries SET thumb = ?, width = ?, height = ? WHERE id = ?", [e.thumb, e.width, e.height, id]) }
+    }
+
+    // MARK: the copy of the history
+
+    // Once a day the whole base is written anew beside it, in the same folder and with the same rights, and a base that got damaged is
+    // mended from it (his word 2026-12-24). What is removed for good goes out of the copy in the same moment; where that cannot be
+    // done, the whole copy goes. Pictures and long texts are files of their own and are not copied.
+    private static let copyName = "copia-copy.sqlite", newCopyName = "copia-copy.new", mendedName = "copia-mended.sqlite"
+    private static func drop(_ file: URL) { for end in ["", "-journal", "-wal", "-shm"] { unlink(file.path + end) } }
+    private static func dropCopies(in dir: URL) { for n in [copyName, newCopyName, mendedName] { drop(dir.appendingPathComponent(n)) } }
+    /// Halves of a copy whose writing was cut off. At launch: copia-cli must not take them from a running Copia.
+    static func dropHalves(in dir: URL) { for n in [newCopyName, mendedName] { drop(dir.appendingPathComponent(n)) } }
+    private var version: Int64 { query("PRAGMA user_version", [], { int($0, 0) }).first ?? 0 }
+
+    /// When the copy was made; nil when there is none.
+    var copied: Date? {
+        guard FileManager.default.fileExists(atPath: dir.appendingPathComponent(Self.copyName).path) else { return nil }
+        return setting("copy")?.split(separator: " ").first.flatMap { Double($0) }.map(Date.init(timeIntervalSince1970:))
+    }
+    /// A day old, or of an older version of the base, or dated ahead by a clock that was wrong.
+    func copyDue(now: Date = Date()) -> Bool {
+        guard !damaged, let at = copied, setting("copy")?.hasSuffix(" \(version)") == true else { return !damaged }
+        return !(0..<86400).contains(now.timeIntervalSince(at))
+    }
+
+    /// Writes the new copy; reads the base on a connection of its own, for any thread. VACUUM leaves out the free pages, so nothing
+    /// removed earlier comes along. It becomes the copy in keepCopy, on the main thread.
+    static func writeCopy(in dir: URL) -> Bool {
+        let base = dir.appendingPathComponent("copia.sqlite"), new = dir.appendingPathComponent(newCopyName)
+        drop(new)
+        let size = (try? base.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        // Never the last of the disk: 200 MB stay free.
+        guard let room = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity, room > size + 200_000_000,
+              !isDamaged(base) else { return false }
+        var ro: OpaquePointer?
+        var ok = sqlite3_open_v2(base.path, &ro, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK
+        if ok {
+            sqlite3_busy_timeout(ro, 3000)
+            // It takes no file made beforehand; until the line after, the folder's 0700 keeps it.
+            ok = sqlite3_exec(ro, "VACUUM INTO \(quoted(new.path))", nil, nil, nil) == SQLITE_OK
+            chmod(new.path, 0o600)
+        }
+        sqlite3_close_v2(ro)
+        if ok { ok = !isDamaged(new) }
+        if !ok { drop(new) }
+        return ok
+    }
+    private static func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "''") + "'" }
+
+    /// The written copy takes the old one's place. Under the base's write lock: what was removed for good while it was being written, by
+    /// copia-cli too, is taken out of it first, and what goes after finds it in place.
+    @discardableResult
+    func keepCopy(now: Date = Date()) -> Bool {
+        let new = dir.appendingPathComponent(Self.newCopyName), v = version
+        guard !damaged, begin() else { Self.drop(new); return false }
+        guard let live = queryAll("SELECT id FROM entries", [], { int($0, 0) }), let held = Self.ids(in: new),
+              Self.take(Array(Set(held).subtracting(live)), out: new),
+              run("INSERT OR REPLACE INTO settings(key, value) VALUES ('copy', ?)", ["\(now.timeIntervalSince1970) \(v)"]),
+              rename(new.path, dir.appendingPathComponent(Self.copyName).path) == 0 else { run("ROLLBACK"); Self.drop(new); return false }
+        return commit()
+    }
+
+    /// Those of `ids` that are gone from the base go from the copy. Each is asked for by its number: a list read off a damaged table is
+    /// short without a word, and what it lacks is just what the copy is for.
+    private func outOfCopy(_ ids: [Int64]) {
+        let copy = dir.appendingPathComponent(Self.copyName)
+        guard FileManager.default.fileExists(atPath: copy.path) else { return }
+        let gone = ids.filter { query("SELECT 1 FROM entries WHERE id = ?", [$0], { _ in 1 }).isEmpty }
+        if !Self.take(gone, out: copy) { Self.drop(copy) }
+    }
+    private static func ids(in file: URL) -> [Int64]? {
+        var c: OpaquePointer?, s: OpaquePointer?
+        defer { sqlite3_finalize(s); sqlite3_close_v2(c) }
+        guard sqlite3_open_v2(file.path, &c, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
+              sqlite3_prepare_v2(c, "SELECT id FROM entries", -1, &s, nil) == SQLITE_OK else { return nil }
+        var out: [Int64] = [], rc = sqlite3_step(s)
+        while rc == SQLITE_ROW { out.append(sqlite3_column_int64(s, 0)); rc = sqlite3_step(s) }
+        return rc == SQLITE_DONE ? out : nil
+    }
+    /// Overwritten in the file, as in the base (erase). The journal stays in memory: on disk it would hold the very words; a copy cut off
+    /// in the middle of this is damaged, and a damaged one is never used (mend).
+    private static func take(_ ids: [Int64], out file: URL) -> Bool {
+        guard !ids.isEmpty else { return true }
+        var c: OpaquePointer?
+        defer { sqlite3_close_v2(c) }
+        guard sqlite3_open_v2(file.path, &c, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else { return false }
+        sqlite3_busy_timeout(c, 3000)
+        func run(_ sql: String) -> Bool { sqlite3_exec(c, sql, nil, nil, nil) == SQLITE_OK }
+        guard run("PRAGMA journal_mode = MEMORY"), run("PRAGMA foreign_keys = ON"), run("PRAGMA secure_delete = ON"), run("BEGIN") else { return false }
+        for i in stride(from: 0, to: ids.count, by: 1000) {
+            guard run("DELETE FROM entries WHERE id IN (\(ids[i..<min(i + 1000, ids.count)].map(String.init).joined(separator: ",")))") else { return false }
+        }
+        return run("COMMIT") && run("PRAGMA incremental_vacuum")
+    }
+
+    /// A damaged base mended while it is in use. False: no sound copy to mend it from, and it stays as it is, told as before.
+    func mend() -> Bool {
+        guard mendings < 3 else { return false }   // a disk that spoils it again and again is not beaten by writing
+        mendings += 1
+        sqlite3_close_v2(db); db = nil
+        let ok = Self.mend(in: dir)
+        do { try open(); try bringUpToDate() } catch { return false }
+        guard ok else { return false }
+        damaged = false
+        topID = max(topID, query("SELECT MAX(id) FROM entries", [], { int($0, 0) }).first ?? 0)
+        return true
+    }
+
+    /// The copy, and over it all that can still be read of the base: what was copied since, what was edited or deleted since, the
+    /// settings. It is made whole beside the base and takes its place in one step.
+    static func mend(in dir: URL, now: Date = Date()) -> Bool {
+        let base = dir.appendingPathComponent("copia.sqlite"), copy = dir.appendingPathComponent(copyName), new = dir.appendingPathComponent(mendedName)
+        guard isDamaged(base), FileManager.default.fileExists(atPath: copy.path), !isDamaged(copy) else { return false }
+        drop(new)
+        guard (try? FileManager.default.copyItem(at: copy, to: new)) != nil else { drop(new); return false }
+        // Two connections, not one with the other attached: a damaged page met there made every later write here fail as well.
+        var c: OpaquePointer?, old: OpaquePointer?
+        guard sqlite3_open_v2(new.path, &c, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else { sqlite3_close_v2(c); drop(new); return false }
+        let opens = sqlite3_open_v2(base.path, &old, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK
+        sqlite3_busy_timeout(old, 3000)
+        func run(_ sql: String) -> Bool { sqlite3_exec(c, sql, nil, nil, nil) == SQLITE_OK }
+        func number(_ db: OpaquePointer?, _ sql: String) -> Int64? {
+            var s: OpaquePointer?
+            defer { sqlite3_finalize(s) }
+            guard sqlite3_prepare_v2(db, sql, -1, &s, nil) == SQLITE_OK, sqlite3_step(s) == SQLITE_ROW else { return nil }
+            return sqlite3_column_int64(s, 0)
+        }
+        /// What the select gives in the old base, each row through a statement here; false when either breaks off.
+        func bring(_ select: String, _ write: String) -> Bool {
+            var from: OpaquePointer?, to: OpaquePointer?
+            defer { sqlite3_finalize(from); sqlite3_finalize(to) }
+            guard sqlite3_prepare_v2(old, select, -1, &from, nil) == SQLITE_OK else { return false }
+            let n = sqlite3_column_count(from)
+            let sql = write.replacingOccurrences(of: "ALL", with: Array(repeating: "?", count: Int(n)).joined(separator: ","))
+            guard sqlite3_prepare_v2(c, sql, -1, &to, nil) == SQLITE_OK else { return false }
+            var rc = sqlite3_step(from)
+            while rc == SQLITE_ROW {
+                for i in 0..<n { sqlite3_bind_value(to, i + 1, sqlite3_column_value(from, i)) }
+                guard sqlite3_step(to) == SQLITE_DONE else { return false }
+                sqlite3_reset(to)
+                rc = sqlite3_step(from)
+            }
+            return rc == SQLITE_DONE
+        }
+        /// All of it or nothing.
+        func whole(_ steps: () -> Bool) {
+            guard run("SAVEPOINT one") else { return }
+            if !steps() { _ = run("ROLLBACK TO one") }
+            _ = run("RELEASE one")
+        }
+        var ok = run("PRAGMA journal_mode = MEMORY") && run("BEGIN")
+        // Another version of the base than the copy's (the day of an update) has other columns: then the copy alone.
+        if ok, opens, let v = number(old, "PRAGMA user_version"), v == number(c, "PRAGMA user_version") {
+            whole { bring("SELECT * FROM settings", "INSERT OR REPLACE INTO settings VALUES (ALL)") }
+            // By number, one at a time: a list read off a damaged table ends at the damage. The highest number may be unreadable too.
+            let top = number(c, "SELECT MAX(id) FROM entries") ?? 0
+            let last = max(top, min(number(old, "SELECT MAX(id) FROM entries") ?? top + 100_000, top + 1_000_000))
+            func digest(_ db: OpaquePointer?, _ id: Int64) -> String? {
+                var s: OpaquePointer?
+                defer { sqlite3_finalize(s) }
+                guard sqlite3_prepare_v2(db, "SELECT digest FROM entries WHERE id = \(id)", -1, &s, nil) == SQLITE_OK, sqlite3_step(s) == SQLITE_ROW, let s else { return nil }
+                return colText(s, 0)
+            }
+            for id in stride(from: Int64(1), through: last, by: 1) {
+                guard let now = digest(old, id) else { continue }
+                // The same content: the copy's is known to be whole; only when it was used and whether it is deleted may be newer.
+                if now == digest(c, id) {
+                    whole { bring("SELECT copied, deleted, id FROM entries WHERE id = \(id)", "UPDATE entries SET copied = ?, deleted = ? WHERE id = ?") }
+                } else if number(old, "SELECT 1 FROM reps WHERE entry = \(id)") == 1 {
+                    whole {
+                        run("DELETE FROM entries WHERE id = \(id)") && bring("SELECT * FROM entries WHERE id = \(id)", "INSERT INTO entries VALUES (ALL)")
+                            && ["reps", "originals", "search_text", "picture_text"].allSatisfy {
+                                run("DELETE FROM \($0) WHERE entry = \(id)") && bring("SELECT * FROM \($0) WHERE entry = \(id)", "INSERT INTO \($0) VALUES (ALL)") }
+                    }
+                }
+            }
+        }
+        sqlite3_close_v2(old)
+        ok = ok && run("INSERT OR REPLACE INTO settings(key, value) VALUES ('mended', '\(now.timeIntervalSince1970)')") && run("COMMIT")
+        ok = sqlite3_close(c) == SQLITE_OK && ok && !isDamaged(new)
+        guard ok else { drop(new); return false }
+        // The old base's log belongs to the old base: left there, it would be read into the new one.
+        unlink(base.path + "-wal"); unlink(base.path + "-shm")
+        return rename(new.path, base.path) == 0
     }
 
     // MARK: settings

@@ -438,11 +438,93 @@ func dayTests() {
             ds.setDamaged(); check(told <= 1 && (before || told == 1), "told once"); ds.eraseOlder(than: .day1); check(!ds.purge() && ds.entries().count == n, "nothing is cleaned out of it")
         } else { check(false, "the store with a damaged page opens") }
     }
+    dayCopyTests(now: now)
 
     // Copied and quit at once.
     let m = Monitor(pb)
     pb.clearContents(); pb.setString("copied, then quit", forType: .string)
     check(m.lastCopy().flatMap { prepare($0, dir: d) }?.0.text == "copied, then quit", "the copy nobody has read is read at quit")
+}
+
+// MARK: the copy of the history
+
+// Each way a base can be damaged, and that nothing removed for good is found in the copy.
+func dayCopyTests(now: Date) {
+    let fm = FileManager.default
+    let base = "copia.sqlite", kept = "copia-copy.sqlite"
+    func has(_ d: URL, _ s: String) -> [String] {
+        ((try? fm.contentsOfDirectory(atPath: d.path)) ?? []).filter { (try? Data(contentsOf: d.appendingPathComponent($0)))?.range(of: Data(s.utf8)) != nil }.sorted()
+    }
+    func add(_ s: Store, _ t: String, _ ago: Double = 60) -> Int64 {
+        let (e, it) = prepare(textSnap(t), dir: s.dir, at: now.addingTimeInterval(-ago))!
+        return s.add(e, it)
+    }
+    func long(_ i: Int) -> String { "copy \(i) " + String(repeating: "x\(i) ", count: 700) }
+    func spoil(_ d: URL, _ pages: Range<Int>) {
+        let h = try! FileHandle(forUpdating: d.appendingPathComponent(base))
+        for p in pages { try! h.seek(toOffset: UInt64(p * 4096)); try! h.write(contentsOf: Data(repeating: 0xEE, count: 4096)) }
+        try! h.close()
+    }
+    func made(_ tag: String, _ n: Int) -> (URL, Store) {
+        let d = tmpDir("copy-" + tag), s = try! Store(dir: d)
+        for i in 0..<n { _ = add(s, long(i), Double(n - i) + 100) }
+        check(s.copyDue() && s.copied == nil && Store.writeCopy(in: d) && s.keepCopy() && !s.copyDue() && s.copied != nil, "\(tag): the copy is made")
+        return (d, s)
+    }
+    // Its rights, its day, and what is removed for good.
+    do {
+        let (d, s) = made("wiped", 40); defer { try? fm.removeItem(at: d) }
+        let mode = (try! fm.attributesOfItem(atPath: d.appendingPathComponent(kept).path)[.posixPermissions] as! Int)
+        check(mode == 0o600 && !has(d, "").contains { $0.hasPrefix(kept + "-") || $0.hasSuffix(".new") }, "only its owner may read it, and it is one file")
+        check(!s.copyDue(now: Date().addingTimeInterval(80_000)) && s.copyDue(now: Date().addingTimeInterval(90_000)) && s.copyDue(now: Date().addingTimeInterval(-9_000)), "once a day; a clock set back does not stop it")
+        let secret = add(s, "hunter2-secret-phrase " + long(1)); _ = Store.writeCopy(in: d); s.keepCopy()
+        check(has(d, "hunter2-secret-phrase").contains(kept), "a copy made now has the newest words")
+        s.delete([secret]); s.erase([secret])
+        check(has(d, "hunter2-secret-phrase").isEmpty, "erased, they are in no file: \(has(d, "hunter2-secret-phrase"))")
+        let meanwhile = add(s, "written-while-copying " + long(2)); _ = Store.writeCopy(in: d); s.delete([meanwhile]); s.erase([meanwhile]); s.keepCopy()
+        check(has(d, "written-while-copying").isEmpty, "erased while the copy was being written, neither")
+        let old = add(s, "the-old-one", 60 * 86400); _ = Store.writeCopy(in: d); s.keepCopy()
+        check(has(d, "the-old-one").contains(kept) && s.purge(now: now) && s.entry(old) == nil && has(d, "the-old-one").isEmpty, "gone by its age, gone from the copy")
+        let all = s.entries().map(\.id); s.delete(all); s.erase(all)
+        check(!all.isEmpty && has(d, "copy 7 ").isEmpty && fm.fileExists(atPath: d.appendingPathComponent(kept).path), "the whole history wiped: nothing in the copy")
+        _ = add(s, "one more"); _ = Store.writeCopy(in: d); s.keepCopy(); let gone = add(s, "locked-in"); _ = Store.writeCopy(in: d); s.keepCopy()
+        chmod(d.appendingPathComponent(kept).path, 0o400); s.delete([gone]); s.erase([gone])
+        check(!fm.fileExists(atPath: d.appendingPathComponent(kept).path), "a copy that cannot be written goes whole")
+    }
+    // Pages in the middle spoiled: what the copy has is all there, and what is newer and can be read too.
+    do {
+        var (d, s): (URL, Store?) = made("middle", 300); defer { try? fm.removeItem(at: d) }
+        let secret = s!.entries().first { s!.text($0.id).hasPrefix("copy 5 ") }!.id; s!.delete([secret]); s!.erase([secret])
+        let last = s!.entries().first { s!.text($0.id).hasPrefix("copy 299 ") }!.id, edited = s!.entries().first { s!.text($0.id).hasPrefix("copy 298 ") }!.id
+        _ = s!.edit(edited, plain: "corrected since", rtf: nil); s!.delete([last]); s!.setSetting("order", "oldest-test")
+        let new = add(s!, "copied after the copy", 1), count = s!.count() + s!.count(deleted: true); s = nil
+        spoil(d, 60..<110)
+        check(Store.isDamaged(in: d), "damaged in the middle")
+        s = try! Store(dir: d); s!.setDamaged()
+        check(s!.mend() && !s!.damaged && !Store.isDamaged(in: d), "it is mended in use")
+        check(s!.count() + s!.count(deleted: true) == count, "nothing is missing (\(s!.count() + s!.count(deleted: true)) of \(count))")
+        check(s!.text(new) == "copied after the copy" && s!.reps(new).first?.isEmpty == false, "a newer one is there too")
+        check(s!.entry(last)?.deleted != nil && s!.text(edited) == "corrected since" && s!.hasOriginal(edited) && s!.setting("order") == "oldest-test", "a later delete, an edit, a setting as well")
+        check(s!.entry(secret) == nil && s!.text(s!.entries().first { s!.text($0.id).hasPrefix("copy 100 ") }!.id) == long(100), "the erased one is not back, the others are whole")
+        check(s!.search("copied after").contains(new) && s!.setting("mended") != nil && !has(d, "").contains("copia-mended.sqlite"), "it is found by the search, and no half is left")
+        let more = add(s!, "and it goes on"); check(more > new && s!.text(more) == "and it goes on", "new copies come in"); s = nil
+        check((try? Store(dir: d))?.text(more) == "and it goes on", "after a new start too")
+    }
+    // The head of the file gone: the base does not open at all.
+    do {
+        let d = made("head", 60).0; defer { try? fm.removeItem(at: d) }
+        spoil(d, 0..<3)
+        check((try? Store(dir: d)) == nil || Store.isDamaged(in: d), "past opening")
+        check(Store.mend(in: d) && (try? Store(dir: d))?.count() == 60, "mended from the copy alone")
+        check(!Store.mend(in: d), "a sound base is not touched")
+        spoil(d, 0..<3); let h = try! FileHandle(forUpdating: d.appendingPathComponent(kept)); try! h.write(contentsOf: Data(repeating: 1, count: 9000)); try! h.close()
+        let was = try! Data(contentsOf: d.appendingPathComponent(base))
+        check(!Store.mend(in: d) && (try! Data(contentsOf: d.appendingPathComponent(base))) == was, "a damaged copy mends nothing, and the base stays as it was")
+        check(!Store.writeCopy(in: d), "a damaged base gives no copy")
+        // Thrown away by hand.
+        try! fm.removeItem(at: d.appendingPathComponent(base)); _ = try! Store(dir: d)
+        check(!fm.fileExists(atPath: d.appendingPathComponent(kept).path), "a base removed by hand does not live on in the copy")
+    }
 }
 
 // MARK: unit

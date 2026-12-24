@@ -310,7 +310,9 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         if exists {
             d.append(("databaseDamaged", Store.isDamaged(in: dataDir)))
             let s = openCliStore(dataDir)
-            let k = s.keys
+            let k = s.keys, time = ISO8601DateFormatter()
+            d.append(("databaseCopied", s.copied.map(time.string) ?? "never"))
+            if let m = s.setting("mended").flatMap(Double.init) { d.append(("databaseMended", time.string(from: Date(timeIntervalSince1970: m)))) }
             d += [("entries", s.count(deleted: false)), ("recentlyDeleted", s.count(deleted: true)),
                   ("keep", s.keep.rawValue), ("keepHistory", keepName(s.keep)),
                   ("showHistoryKey", s.hotKey.text), ("pasteQueueKey", s.queueKey.text),
