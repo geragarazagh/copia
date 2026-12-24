@@ -32,15 +32,18 @@ if args.contains("--read-pictures") { PictureReader.serve(check: args.contains("
 // Open at Login: launchd starts this copy with --login; it starts the app through `open -g … --background` and exits,
 // because launchd kills what it started when the agent is unregistered (dev/apps.md, «Open at Login»).
 if args.contains("--login") {
-    if let me = Bundle.main.bundleIdentifier,
-       !NSRunningApplication.runningApplications(withBundleIdentifier: me).contains(where: { $0 != .current }) {
+    let me = Bundle.main.bundleIdentifier ?? ""
+    // At login macOS may still be too busy to open anything: asked again, since nobody would see that the app is missing.
+    for i in 0..<5 {
+        if i > 0 { sleep(2) }
+        // Opened meanwhile by somebody else: another `open` would only bring up its window.
+        if NSRunningApplication.runningApplications(withBundleIdentifier: me).contains(where: { $0 != .current }) { exit(0) }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         p.arguments = ["-g", Bundle.main.bundlePath, "--args", "--background"]
-        try? p.run()
-        p.waitUntilExit()
+        if (try? p.run()) != nil { p.waitUntilExit(); if p.terminationStatus == 0 { exit(0) } }
     }
-    exit(0)
+    exit(1)
 }
 
 if let v = arg("--open-at-login") {   // on, off, or anything else to print the state
