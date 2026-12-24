@@ -247,7 +247,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// The panel's height for what it lists: the field alone with nothing to list (and no note to show), otherwise
     /// field, rows and footer, at most panelSize.height (then the list scrolls) and never taller than the screen.
     func contentHeight() -> CGFloat {
-        let note = monitor?.denied == true || notKept
+        let note = monitor?.denied == true || notKept || store.damaged
         if rows.isEmpty && !note { return fieldH }
         var list: CGFloat = 8   // the scroll view's bottom inset
         for r in rows.indices { list += tableView(view.table, heightOfRow: r) + view.table.intercellSpacing.height }
@@ -343,6 +343,8 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             view.setFacts(nil, note: "")
         } else if let m = monitor, m.denied {
             view.setFacts(nil, note: L("Reading the clipboard is off: Privacy & Security > Paste from Other Apps"))
+        } else if store.damaged {
+            view.setFacts(nil, note: Store.damageNote)
         } else if notKept {
             view.setFacts(nil, note: L("The last copy was not kept: it could not be written to the disk"))
         } else if let n = noteShown {

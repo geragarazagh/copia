@@ -488,6 +488,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
                 s.append(NSAttributedString(string: "  ·  " + f.parts.joined(separator: "  ·  "), attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]))
             }
         }
+        if store.damaged { s.append(NSAttributedString(string: "  ·  " + Store.damageNote, attributes: [.font: font, .foregroundColor: NSColor.systemRed])) }
         content.setStatus(s)
     }
 

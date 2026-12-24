@@ -298,13 +298,18 @@ func dayTests() {
     var v = false, sw = true
     q.switched = { false }; q.cmdDown = { false }; q.sinceKey = { 100 }; q.sinceFlags = { 100 }; q.sinceClick = { 100 }
     q.open(); q.add([lost, faded, one]); check(q.nextID == one, "a lost file and a lost picture are passed over"); q.close()
-    q.cmdDown = { true }; q.vDown = { v }; q.switched = { sw }; q.sinceKey = { 0.001 }; q.sinceFlags = { 0.001 }; q.sinceClick = { 0.001 }
+    q.cmdDown = { true }; q.vDown = { v }; q.switched = { sw }; q.sinceSwitch = { 0.0005 }; q.sinceKey = { 0.001 }; q.sinceFlags = { 0.001 }; q.sinceClick = { 0.001 }
     q.open(); q.add([one, two])
     _ = pb.string(forType: .string); _ = wait(0.3) { false }
     check(q.left == 2, "⌘Tab into an app that looks: nothing used up (\(q.left))")
     v = true
     check(pb.string(forType: .string) == "queue one", "then ⌘V pastes the first"); _ = wait(0.3) { false }
     sw = false; check(q.left == 1 && pb.string(forType: .string) == "queue two", "and the second follows"); _ = wait(0.3) { false }
+    q.close()
+    v = false; sw = true; q.sinceSwitch = { 0.2 }
+    q.open(); q.add([one, two]); _ = wait(0.05) { false }
+    check(pb.string(forType: .string) == "queue one", "⌘V just after ⌘Tab, read when V is up again"); _ = wait(0.3) { false }
+    check(q.left == 1, "is a paste: the next one is another item (\(q.left))")
     q.close()
 
     // The page a text came from is no part of what it is: copied in Chrome and in Notes it is one entry; kept twins become one.
@@ -345,6 +350,38 @@ func dayTests() {
     // Nowhere to paste: said (App), not nothing.
     let paster = Paster(); var missed = 0; paster.missed = { missed += 1 }
     paster.paste(into: nil); check(missed == 1, "no app to paste into: it is told")
+
+    // A clock gone forward: nothing is cleaned by age for a day, and a clock set right again loses nothing.
+    do {
+        let c = tmpDir("clock"); defer { try? fm.removeItem(at: c) }
+        let cs = try! Store(dir: c)
+        func due(_ days: Double) -> Bool { cs.clockSettled(now: now.addingTimeInterval(days * day)) }
+        check(due(0) && due(1.0 / 24) && due(2.5), "a clock that goes on, a weekend asleep: cleaned as ever")
+        check(!due(400) && !due(400.5) && due(2.6) && due(2.7), "a year ahead: nothing is cleaned; set right, it goes on")
+        check(!due(20) && !due(20.9) && due(21.1) && due(21.2), "a holiday: a day later")
+        // An id of a file still open elsewhere is not given to another copy.
+        try! fm.createDirectory(at: c.appendingPathComponent("paste/41_open-x"), withIntermediateDirectories: true)
+        let again = try! Store(dir: c), (e, it) = prepare(textSnap("new"), dir: c, at: now)!
+        check(again.add(e, it) == 42, "the id of an erased entry open in another app is not used again")
+    }
+    // A damaged file is told, and nothing is cleaned out of it.
+    do {
+        let b = tmpDir("damage"); defer { try? fm.removeItem(at: b) }
+        var bs: Store! = try! Store(dir: b)
+        for i in 0..<300 { let (e, it) = prepare(textSnap("copy \(i) " + String(repeating: "x", count: 3000)), dir: b, at: now.addingTimeInterval(-60 * day))!; _ = bs.add(e, it) }
+        check(!Store.isDamaged(in: b) && !bs.damaged, "a sound file is sound")
+        bs = nil
+        let f = b.appendingPathComponent("copia.sqlite"), h = try! FileHandle(forUpdating: f)
+        for page in 40..<120 { try! h.seek(toOffset: UInt64(page * 4096)); try! h.write(contentsOf: Data(repeating: 0xEE, count: 4096)) }
+        try! h.close()
+        check(Store.isDamaged(in: b), "a damaged one is found out")
+        if let ds = try? Store(dir: b) {
+            var told = 0; ds.onDamage = { told += 1 }
+            let n = ds.entries().count
+            check(ds.damaged == (n < 300) && told <= 1, "and by a read that breaks off (\(n))")
+            ds.setDamaged(); check(!ds.purge() && ds.entries().count == n, "nothing is cleaned out of it")
+        }
+    }
 
     // Copied and quit at once.
     let m = Monitor(pb)

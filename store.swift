@@ -152,6 +152,42 @@ final class Store {
             }
         }
         topID = query("SELECT MAX(id) FROM entries", [], { int($0, 0) }).first ?? 0
+        // Files made of an entry erased in an earlier run still stand in paste/ under its id, open in another app maybe: given
+        // to a new copy, that id would have what is saved there written over it (openwith.swift).
+        for f in (try? fm.contentsOfDirectory(atPath: dir.appendingPathComponent("paste").path)) ?? [] { topID = max(topID, Int64(f.prefix { $0 != "_" }) ?? 0) }
+    }
+
+    /// The database file is damaged: SQLite then gives fewer rows and no word of it, and the history just looked shorter. Told in
+    /// both windows and `copia-cli status`; nothing is cleaned out by age meanwhile, so that what can be saved still is there.
+    private(set) var damaged = false { didSet { if damaged && !oldValue { onDamage() } } }
+    var onDamage: () -> Void = {}
+    static let damageNote = L("The history file is damaged: some copies cannot be read")
+    func setDamaged() { damaged = true }
+
+    /// Whether the database file reads whole; on a connection of its own, for any thread (140 MB: 0.07 s). Only SQLite's word that
+    /// it is damaged counts, not a lock or a file that is not there.
+    static func isDamaged(in dir: URL) -> Bool {
+        var ro: OpaquePointer?, s: OpaquePointer?
+        defer { sqlite3_finalize(s); sqlite3_close_v2(ro) }
+        guard sqlite3_open_v2(dir.appendingPathComponent("copia.sqlite").path, &ro, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else { return false }
+        sqlite3_busy_timeout(ro, 3000)
+        guard sqlite3_prepare_v2(ro, "PRAGMA quick_check(1)", -1, &s, nil) == SQLITE_OK else { return broken(sqlite3_errcode(ro)) }
+        let rc = sqlite3_step(s)
+        return rc == SQLITE_ROW ? s.flatMap { colText($0, 0) } != "ok" : broken(rc)
+    }
+    private static func broken(_ rc: Int32) -> Bool { rc & 0xff == SQLITE_CORRUPT || rc & 0xff == SQLITE_NOTADB }
+
+    /// Whether the clock can be trusted to clean by age: one gone forward (a wrong date, a flat battery) took the whole history
+    /// for old and removed it for good. When more than three days have gone by since the last cleaning, the next waits a day,
+    /// in which a wrong clock is mostly set right. After a holiday that is a day more in the history, no less.
+    func clockSettled(now: Date = Date()) -> Bool {
+        let t = now.timeIntervalSince1970
+        defer { setSetting("clock", String(t)) }
+        if let last = setting("clock").flatMap(Double.init), t - last > 3 * 86400 { setSetting("clock.jumped", String(t)); return false }
+        guard let jumped = setting("clock.jumped").flatMap(Double.init) else { return true }
+        if t >= jumped, t - jumped < 86400 { return false }
+        removeSetting("clock.jumped")
+        return true
     }
 
     /// Entries with the same content key become one: the newest copy stays (a live one before one in Recently
@@ -506,6 +542,7 @@ final class Store {
     /// True when entries went, which a window on screen still shows.
     @discardableResult
     func purge(now: Date = Date()) -> Bool {
+        guard !damaged else { return false }
         let t = now.timeIntervalSince1970
         let before = sqlite3_total_changes(db)
         // What goes with time goes as thoroughly as by hand (erase): the words stayed in the file's free pages.
@@ -700,6 +737,7 @@ final class Store {
     private func statement(_ sql: String, _ args: [Any?]) -> OpaquePointer? {
         var s: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &s, nil) == SQLITE_OK else {
+            if Self.broken(sqlite3_errcode(db)) { damaged = true }
             FileHandle.standardError.write(Data("SQLite: \(String(cString: sqlite3_errmsg(db))) in \(sql)\n".utf8))
             return nil
         }
@@ -728,6 +766,7 @@ final class Store {
         defer { sqlite3_finalize(s) }
         var rc = sqlite3_step(s)
         while rc == SQLITE_ROW { rc = sqlite3_step(s) }
+        if Self.broken(rc) { damaged = true }
         if rc != SQLITE_DONE { failed = true; FileHandle.standardError.write(Data("SQLite: \(String(cString: sqlite3_errmsg(db))) in \(sql)\n".utf8)) }
         return rc == SQLITE_DONE
     }
@@ -746,6 +785,7 @@ final class Store {
         var out: [T] = []
         var rc = sqlite3_step(s)
         while rc == SQLITE_ROW { out.append(row(s)); rc = sqlite3_step(s) }
+        if Self.broken(rc) { damaged = true }
         return (out, rc == SQLITE_DONE)
     }
 }

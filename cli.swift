@@ -308,6 +308,7 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         let exists = FileManager.default.fileExists(atPath: dbPath)
         var d: [(String, Any)] = [("version", version), ("running", running), ("dataDir", dataDir.path), ("databaseExists", exists)]
         if exists {
+            d.append(("databaseDamaged", Store.isDamaged(in: dataDir)))
             let s = openCliStore(dataDir)
             let k = s.keys
             d += [("entries", s.count(deleted: false)), ("recentlyDeleted", s.count(deleted: true)),

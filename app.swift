@@ -80,12 +80,21 @@ final class App: NSObject, NSApplicationDelegate {
         }
         OpenWith.takeBack(store)
         Copia.cleanPasteFolder(store, launch: true, held: trial ? [] : Copia.filesOnClipboard())
-        store.purge()
         panel = PanelController(store: store, monitor: monitor)
         queue = PasteQueue(store: store)
         queue.monitor = monitor
         monitor.settled = { [weak self] in self?.queue.clipboardRead() }
         store.removed = { [weak self] ids in self?.queue.removed(ids) }
+        store.onDamage = { DispatchQueue.main.async { [weak self] in self?.panel.updateFacts(); self?.reloadSoon() } }
+        // Read whole before anything is cleaned out of it by age.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, dir = store.dir] in
+            let bad = Store.isDamaged(in: dir)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if bad { self.store.setDamaged() }
+                self.cleanByAge()
+            }
+        }
         shelf = Shelf(queue: queue, store: store)
         panel.copied = { [weak self] ids, plain in self?.queue.add(ids, plain: plain) }
         browser = BrowserController(store: store, monitor: monitor)
@@ -201,12 +210,17 @@ final class App: NSObject, NSApplicationDelegate {
         // Every hour: what the keep-history setting and Recently Deleted let go, and paste files older than a day.
         housekeeping = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
             guard let self else { return }
-            // A window left open showed what the purge had taken, and copying it emptied the clipboard.
             takeBack()
-            if store.purge() { reloadSoon(); queue.checkNext() }
+            cleanByAge()
             // An open queue's own promise is not read: reading it counts as a paste.
             Copia.cleanPasteFolder(store, launch: false, held: queue.isOpen ? queue.promisedFiles : Copia.filesOnClipboard())
         }
+    }
+
+    /// What has grown older than Keep History and Recently Deleted keep. A window left open showed it still, and copying it
+    /// emptied the clipboard.
+    private func cleanByAge() {
+        if store.clockSettled(), store.purge() { reloadSoon(); queue.checkNext() }
     }
 
     /// A copy read off the clipboard: made ready off the main thread (images become PNG files there), then stored on it.
