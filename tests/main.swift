@@ -511,6 +511,18 @@ func dayCopyTests(now: Date) {
         let more = add(s!, "and it goes on"); check(more > new && s!.text(more) == "and it goes on", "new copies come in"); s = nil
         check((try? Store(dir: d))?.text(more) == "and it goes on", "after a new start too")
     }
+    // The last page of long texts spoiled: SQLite reads it without an error, and what it gives is not taken for an edit.
+    do {
+        var (d, s): (URL, Store?) = made("tail", 60); defer { try? fm.removeItem(at: d) }
+        let was = Dictionary(uniqueKeysWithValues: s!.entries().map { ($0.id, s!.text($0.id)) }); s = nil
+        var db: OpaquePointer?; sqlite3_open(d.appendingPathComponent(base).path, &db); sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil); sqlite3_close(db)
+        let u = d.appendingPathComponent(base); var bytes = [UInt8](try! Data(contentsOf: u)), hit = 0
+        for p in 3..<bytes.count / 4096 where bytes[p * 4096..<p * 4096 + 4] == [0, 0, 0, 0] && hit < 20 { for i in 4..<4096 { bytes[p * 4096 + i] = 0xEE }; hit += 1 }
+        for i in 0..<4096 { bytes[2 * 4096 + i] = 0xEE }   // and one that shows as damage
+        try! Data(bytes).write(to: u)
+        check(hit == 20 && Store.mend(in: d), "mended with the ends of long texts spoiled"); s = try? Store(dir: d)
+        check(was.allSatisfy { s!.text($0.key) == $0.value }, "every text is as it was (\(was.filter { s!.text($0.key) != $0.value }.count) are not)")
+    }
     // The search's own table spoiled: the newer entries come over all the same, and are found.
     do {
         var (d, s): (URL, Store?) = made("search", 40); defer { try? fm.removeItem(at: d) }

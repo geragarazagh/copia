@@ -918,7 +918,9 @@ final class Store {
                 var s: OpaquePointer?
                 defer { sqlite3_finalize(s) }
                 guard sqlite3_prepare_v2(db, "SELECT digest FROM entries WHERE id = \(id)", -1, &s, nil) == SQLITE_OK, sqlite3_step(s) == SQLITE_ROW, let s else { return nil }
-                return colText(s, 0)
+                // The end of a long row lies on a page of its own, which SQLite hands over spoiled without a word: such a row is no newer
+                // version of the copy's. Its digest stands behind its text, so it shows there.
+                return colText(s, 0).flatMap { $0.count == 64 && $0.allSatisfy(\.isHexDigit) ? $0 : nil }
             }
             for id in stride(from: Int64(1), through: last, by: 1) {
                 guard let now = digest(old, id) else { continue }
