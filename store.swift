@@ -154,7 +154,7 @@ final class Store {
         topID = query("SELECT MAX(id) FROM entries", [], { int($0, 0) }).first ?? 0
         // Files made of an entry erased in an earlier run still stand in paste/ under its id, open in another app maybe: given
         // to a new copy, that id would have what is saved there written over it (openwith.swift).
-        for f in (try? fm.contentsOfDirectory(atPath: dir.appendingPathComponent("paste").path)) ?? [] { topID = max(topID, Int64(f.prefix { $0 != "_" }) ?? 0) }
+        for f in (try? fm.contentsOfDirectory(atPath: dir.appendingPathComponent("paste").path)) ?? [] { topID = max(topID, OpenWith.owner(dir.appendingPathComponent("paste/" + f)) ?? 0, Int64(f.prefix { $0 != "_" }) ?? 0) }
     }
 
     /// The database file is damaged: SQLite then gives fewer rows and no word of it, and the history just looked shorter. Told in
@@ -183,8 +183,13 @@ final class Store {
     func clockSettled(now: Date = Date()) -> Bool {
         let t = now.timeIntervalSince1970
         defer { setSetting("clock", String(t)) }
-        if let last = setting("clock").flatMap(Double.init), t - last > 3 * 86400 { setSetting("clock.jumped", String(t)); return false }
-        guard let jumped = setting("clock.jumped").flatMap(Double.init) else { return true }
+        // Before the first cleaning of this version: since the newest copy.
+        let last = setting("clock").flatMap(Double.init) ?? query("SELECT MAX(copied) FROM entries", [], { sqlite3_column_double($0, 0) }).first.flatMap { $0 > 0 ? $0 : nil }
+        guard let jumped = setting("clock.jumped").flatMap(Double.init) else {
+            guard let last, t - last > 3 * 86400 else { return true }
+            setSetting("clock.jumped", String(t))
+            return false
+        }
         if t >= jumped, t - jumped < 86400 { return false }
         removeSetting("clock.jumped")
         return true
@@ -570,12 +575,20 @@ final class Store {
             run("DELETE FROM entries WHERE deleted IS NOT NULL AND deleted < ? AND deleted >= ?", [t - s, deletedFollows])   // deletedDays
         }
         let went = sqlite3_total_changes(db) != before
+        cleanFiles(now: now)
+        return went
+    }
+
+    /// Every image or blob file no row names any more. After Delete Immediately and a shorter Keep History this alone: they asked
+    /// about what they delete, and cleaning by age there passed over the clock's guard (clockSettled).
+    func cleanFiles(now: Date = Date()) {
+        guard !damaged else { return }
         // A link's icon (thumb) and page picture are files no representation names: the entry itself does.
         // Read whole or not at all: after a damaged page the names behind it would be missing here and their files deleted.
         guard let names = queryAll("""
             SELECT file FROM reps WHERE file IS NOT NULL UNION SELECT file FROM originals WHERE file IS NOT NULL
             UNION SELECT thumb FROM entries WHERE thumb IS NOT NULL UNION SELECT picture FROM entries WHERE picture IS NOT NULL
-            """, [], { colText($0, 0) ?? "" }) else { return went }
+            """, [], { colText($0, 0) ?? "" }) else { return }
         let used = Set(names)
         let fm = FileManager.default
         for sub in ["images", "blobs"] {
@@ -587,7 +600,6 @@ final class Store {
                 if now.timeIntervalSince(m) > 600 { try? fm.removeItem(at: u) }
             }
         }
-        return went
     }
 
     /// Removes for good (Recently Deleted's «Delete Immediately…»): the rows, their pictures and long texts that no other
@@ -621,7 +633,7 @@ final class Store {
 
     /// What a shorter keep period lets go, after the question that says «immediately»: as thoroughly as Delete Immediately.
     func eraseOlder(than k: Keep, now: Date = Date()) {
-        guard let s = k.seconds else { return }
+        guard !damaged, let s = k.seconds else { return }
         let t = now.timeIntervalSince1970 - s
         let ids = query("SELECT id FROM entries WHERE COALESCE(deleted, copied) < ?", [t], { int($0, 0) })
         if !ids.isEmpty, delete(ids, at: now) { erase(ids) }

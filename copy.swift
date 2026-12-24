@@ -193,27 +193,27 @@ enum Copia {
     /// at Send. `launch`: those of a password manager's copy go then, and those of an entry that is gone. A file saved into by
     /// another app and not taken back (openwith.swift) is a person's own work: it stays 30 days. `held`: files the clipboard still names, which
     /// it does after Copia was started anew, by an update too; without them the next ⌘V of a picture gave nothing.
-    static func cleanPasteFolder(_ store: Store, launch: Bool, held: [URL] = [], now: Date = Date()) {
+    static func cleanPasteFolder(_ store: Store, launch: Bool, held: [URL] = [], byAge: Bool = true, now: Date = Date()) {
         let root = store.dir.appendingPathComponent("paste")
         let fm = FileManager.default
         let keep = Set(held.map { $0.deletingLastPathComponent().lastPathComponent })
         for d in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey])) ?? [] where !keep.contains(d.lastPathComponent) {
             let v = try? d.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
-            // One worked in lives a month from the last save taken back, which touches its folder: its document may be open for
-            // days, and with the folder gone the next save went nowhere.
+            // One open in another app lives a month from the last save taken back, which touches its folder: its document may stand
+            // open for days, and with the folder gone the next save went nowhere. A password's a day all the same.
             let made = max(v?.creationDate ?? .distantPast, OpenWith.isFolder(d) ? v?.contentModificationDate ?? .distantPast : .distantPast)
             if let saved = written(d), now.timeIntervalSince(saved) < 30 * 86400 { continue }
-            let e = launch ? Int64(d.lastPathComponent.prefix { $0 != "_" }).flatMap(store.entry) : nil
-            if launch && (e == nil || e!.concealed) || now.timeIntervalSince(made) > (OpenWith.isFolder(d) && OpenWith.worked(d) ? 30 : 1) * 86400 { try? fm.removeItem(at: d) }
+            let e = OpenWith.owner(d).flatMap(store.entry)
+            if launch && (e == nil || e!.concealed) || byAge && now.timeIntervalSince(made) > (e?.concealed == false && OpenWith.open(d) ? 30 : 1) * 86400 { try? fm.removeItem(at: d) }
         }
     }
 
     /// The files made of erased entries, but for one somebody wrote in.
     static func cleanPasteFolder(_ store: Store, of ids: [Int64]) {
-        let gone = Set(ids.map(String.init))
+        let gone = Set(ids)
         let root = store.dir.appendingPathComponent("paste")
         for d in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey])) ?? []
-        where gone.contains(d.lastPathComponent.prefix { $0 != "_" }.description) && written(d) == nil {
+        where OpenWith.owner(d).map(gone.contains) == true && written(d) == nil {
             try? FileManager.default.removeItem(at: d)
         }
     }

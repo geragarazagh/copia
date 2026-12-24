@@ -725,7 +725,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         a.beginSheetModal(for: w) { r in
             guard r == .alertFirstButtonReturn else { return }
             guard self.store.erase(ids) else { self.flashStatus(L("Nothing was deleted: the history could not be written")); return }
-            self.store.purge()
+            self.store.cleanFiles()
             self.order = []
             self.reload()
         }
@@ -969,8 +969,11 @@ final class BrowserWindow: NSWindow, QLPreviewPanelDataSource, QLPreviewPanelDel
         previewURLs = []; previewIDs = []
         guard let o = owner else { return }
         for e in o.picked {
-            var urls = files[e.id].flatMap { $0.digest == e.digest && $0.urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) } ? $0.urls : nil }
-            if urls == nil { urls = entryFiles(e, store: o.store, forOpening: true, toEdit: true); files[e.id] = (e.digest, urls!) }
+            var urls = files[e.id].flatMap { $0.digest == e.digest && $0.urls.allSatisfy {   // one written in since is not what the entry holds (Revert to Original)
+                let d = $0.deletingLastPathComponent()
+                return FileManager.default.fileExists(atPath: $0.path) && !(OpenWith.isFolder(d) && (OpenWith.worked(d) || !OpenWith.saved(d).files.isEmpty))
+            } ? $0.urls : nil }
+            if urls == nil { urls = entryFiles(e, store: o.store, forOpening: true, toEdit: true, looked: true); files[e.id] = (e.digest, urls!) }
             if e.concealed { concealed.insert(e.id) }
             previewURLs += urls!
             previewIDs += urls!.map { _ in e.id }

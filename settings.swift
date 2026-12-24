@@ -312,7 +312,7 @@ final class SettingsView: FlippedLayout {
             o.store.keep = k
             guard o.store.keep == k else { self.refresh(); NSSound.beep(); return }   // not written: nothing goes by it
             o.store.eraseOlder(than: k)
-            o.store.purge()
+            o.store.cleanFiles()
             o.reload()
             o.panelReload()
         }

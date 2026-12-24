@@ -92,9 +92,9 @@ final class App: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 if bad { self.store.setDamaged() }
-                self.cleanByAge()
+                let settled = self.cleanByAge()
                 // After it, so that the files made of what has just gone go too; an entry that cannot be read is not one that is gone.
-                if !self.store.damaged { Copia.cleanPasteFolder(self.store, launch: true, held: trial ? [] : Copia.filesOnClipboard()) }
+                if !self.store.damaged { Copia.cleanPasteFolder(self.store, launch: true, held: trial ? [] : Copia.filesOnClipboard(), byAge: settled) }
             }
         }
         shelf = Shelf(queue: queue, store: store)
@@ -213,16 +213,18 @@ final class App: NSObject, NSApplicationDelegate {
         housekeeping = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
             guard let self else { return }
             takeBack()
-            cleanByAge()
+            let settled = cleanByAge()
             // An open queue's own promise is not read: reading it counts as a paste.
-            Copia.cleanPasteFolder(store, launch: false, held: queue.isOpen ? queue.promisedFiles : Copia.filesOnClipboard())
+            Copia.cleanPasteFolder(store, launch: false, held: queue.isOpen ? queue.promisedFiles : Copia.filesOnClipboard(), byAge: settled)
         }
     }
 
     /// What has grown older than Keep History and Recently Deleted keep. A window left open showed it still, and copying it
-    /// emptied the clipboard.
-    private func cleanByAge() {
-        if store.clockSettled(), store.purge() { reloadSoon(); queue.checkNext() }
+    /// emptied the clipboard. False while the clock is not trusted.
+    private func cleanByAge() -> Bool {
+        guard store.clockSettled() else { return false }
+        if store.purge() { reloadSoon(); queue.checkNext() }
+        return true
     }
 
     /// A copy read off the clipboard: made ready off the main thread (images become PNG files there), then stored on it.

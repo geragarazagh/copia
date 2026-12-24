@@ -76,7 +76,7 @@ final class PasteQueue: NSObject {
     /// at that moment, is a paste.
     var switched: () -> Bool = { false }
     private var switchedAt = 0.0, front: pid_t?
-    /// Seconds since that switch: a key pressed after it is the person's own, not the ⌘Tab or the click that made it. ⌘V at once,
+    /// Seconds since that switch: ⌘ and a key pressed after it are the person's own, not the ⌘Tab or the click that made it. ⌘V at once,
     /// read by an app only when V was up again, pasted its item and the next ⌘V pasted it a second time.
     var sinceSwitch: () -> Double = { 0 }
     var sinceClick: () -> Double = { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseUp) }
@@ -286,7 +286,7 @@ final class PasteQueue: NSObject {
         let cmd = cmdDown(), key = sinceKey(), flags = sinceFlags(), click = sinceClick()
         // ⌘ is held (⌘V, ⇧⌘V, ⌥⇧⌘V); or a key or a modifier went down or up after the item was placed (⌘ already let go
         // when a slow app reads), or a click did (Edit > Paste, a Paste button), and not long ago.
-        let paste = cmd && vDown() || switched() && key < min(since, sinceSwitch()) || !switched() && (cmd || (key < since && key < 1.0) || (flags < since && flags < 1.0) || (click < since && click < 1.5))
+        let paste = cmd && vDown() || switched() && key < min(since, sinceSwitch()) && (cmd || flags < sinceSwitch()) || !switched() && (cmd || (key < since && key < 1.0) || (flags < since && flags < 1.0) || (click < since && click < 1.5))
         if traceEvents {
             FileHandle.standardError.write(Data(String(format: "  since %.3f cmd %d v %d key %.3f flags %.3f click %.3f -> %@\n",
                 since, cmd ? 1 : 0, vDown() ? 1 : 0, key, flags, click, paste ? "paste" : (pasting ? "same paste" : "no")).utf8))

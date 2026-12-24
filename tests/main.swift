@@ -252,6 +252,26 @@ func dayTests() {
     check(back() == [styled] && s.entry(styled)!.text == "bold text and " && s.reps(styled)[0].contains { $0.type == "com.apple.flat-rtfd" }, "a text with a picture put in comes back with it")
     let again = entryFiles(s.entry(styled)!, store: s, forOpening: true, toEdit: true)[0]
     check(again.pathExtension == "rtfd" && OpenWith.styledText(s.reps(styled), store: s)!.containsAttachments(in: NSRange(location: 0, length: 15)), "opened again, and shown, with its picture (\(again.lastPathComponent))")
+    try! OpenWith.styledText(s.reps(styled), store: s)!.rtfdFileWrapper(from: NSRange(location: 0, length: 15), documentAttributes: [:])!.write(to: again, options: .atomic, originalContentsURL: nil)
+    let heldNow = s.entry(styled)!.digest
+    check(back().isEmpty && s.entry(styled)!.digest == heldNow, "the same text with the same picture saved again is no edit")
+    // The .rtf became an .rtfd: parted from its entry, it is one entry of its own, not one more at every save.
+    func saveStyled(_ t: String) { let a = NSMutableAttributedString(string: t); a.append(NSAttributedString(attachment: at))
+        try! a.rtfdFileWrapper(from: NSRange(location: 0, length: a.length), documentAttributes: [:])!.write(to: rf.deletingPathExtension().appendingPathExtension("rtfd"), options: .atomic, originalContentsURL: nil) }
+    s.edit(styled, plain: "bold, edited here", rtf: nil); saveStyled("one "); let own = back(); saveStyled("two and more ")
+    check(own.count == 1 && own[0] != styled && back() == own, "a text with a picture, edited here and saved there twice: one entry more (\(own))")
+    // Bold made here is not written over by the editor's older copy; one in Recently Deleted takes nothing in.
+    let plainOne = put(textSnap("same words")), po = entryFiles(s.entry(plainOne)!, store: s, forOpening: true, toEdit: true)[0]
+    s.edit(plainOne, plain: "same words", rtf: Data("{\\rtf1 {\\b same} words}".utf8)); try! Data("other words".utf8).write(to: po)
+    let parted = back(); check(parted.count == 1 && parted[0] != plainOne && s.reps(plainOne)[0].contains { $0.type == rtf }, "bold here, saved there: both kept")
+    s.delete(parted); try! Data("words after deleting".utf8).write(to: po); let after = back()
+    check(after.count == 1 && after != parted && s.entry(after[0])!.deleted == nil, "saved after it was deleted here: in the history, not among the deleted")
+    s.delete(after); s.erase(after); check(!fm.fileExists(atPath: po.path), "Delete Immediately takes the file of the entry it became")
+    // Two pictures of a copy reverted here: each save is kept.
+    let mf = entryFiles(s.entry(twoPics)!, store: s, toEdit: true)
+    s.editPicture(twoPics, item: 0, png: testImage("Z", (0.9, 0.9, 0.2)))
+    for (k, u) in mf.enumerated() { try! testImage("W\(k)", (0.2, 0.1, 0.7), w: 320, h: 200).write(to: u) }
+    check(back().filter { $0 != twoPics }.count == 2, "both pictures saved after an edit here are kept")
     // What an editor leaves beside the file is not the entry's; the same words saved again are no edit.
     let c = put(Snapshot(items: [[Rep(type: str, data: Data("page words".utf8)), Rep(type: html, data: Data("<b>page words</b>".utf8))]], source: "com.apple.Safari"))
     let cf = entryFiles(s.entry(c)!, store: s, forOpening: true, toEdit: true)[0]
@@ -260,6 +280,7 @@ func dayTests() {
     try! Data("backup".utf8).write(to: cf.appendingPathExtension("bak")); try! Data("backup".utf8).write(to: URL(fileURLWithPath: cf.path + "~"))
     try! Data("other".utf8).write(to: cf.deletingLastPathComponent().appendingPathComponent("Export.txt"))
     check(back().isEmpty && s.entry(c)!.text == "page words", "a backup and an export beside it are left alone")
+    Copia.cleanPasteFolder(s, launch: false, now: Date(timeIntervalSinceNow: 5 * day)); check(fm.fileExists(atPath: cf.path), "not saved yet, its document may stand open for days")
     // Edited here and saved there: both stay.
     check(s.edit(c, plain: "edited in Copia", rtf: nil), "edited here"); try! Data("saved there".utf8).write(to: cf, options: .atomic)
     let both = back()
@@ -381,6 +402,9 @@ func dayTests() {
         check(due(0) && due(1.0 / 24) && due(2.5), "a clock that goes on, a weekend asleep: cleaned as ever")
         check(!due(400) && !due(400.5) && due(2.6) && due(2.7), "a year ahead: nothing is cleaned; set right, it goes on")
         check(!due(20) && !due(20.9) && due(21.1) && due(21.2), "a holiday: a day later")
+        check(!due(30) && due(40) && !due(50) && due(60), "opened once in ten days: cleaned every other time, not never")
+        cs.removeSetting("clock"); let (oe, oi) = prepare(textSnap("the newest"), dir: c, at: now)!; _ = cs.add(oe, oi)
+        check(!due(100), "the first cleaning of this version goes by the newest copy")
         // An id of a file still open elsewhere is not given to another copy.
         try! fm.createDirectory(at: c.appendingPathComponent("paste/41_open-x"), withIntermediateDirectories: true)
         let again = try! Store(dir: c), (e, it) = prepare(textSnap("new"), dir: c, at: now)!
@@ -399,10 +423,10 @@ func dayTests() {
         check(Store.isDamaged(in: b), "a damaged one is found out")
         if let ds = try? Store(dir: b) {
             var told = 0; ds.onDamage = { told += 1 }
-            let n = ds.entries().count
-            check(ds.damaged == (n < 300) && told <= 1, "and by a read that breaks off (\(n))")
-            ds.setDamaged(); check(!ds.purge() && ds.entries().count == n, "nothing is cleaned out of it")
-        }
+            let n = ds.entries().count, before = ds.damaged
+            check(before == (n < 300), "and by a read that breaks off (\(n))")
+            ds.setDamaged(); check(told == 1 || before, "told once"); ds.eraseOlder(than: .day1); check(!ds.purge() && ds.entries().count == n, "nothing is cleaned out of it")
+        } else { check(false, "the store with a damaged page opens") }
     }
 
     // Copied and quit at once.

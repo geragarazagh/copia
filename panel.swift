@@ -343,12 +343,12 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             view.setFacts(nil, note: "")
         } else if let m = monitor, m.denied {
             view.setFacts(nil, note: L("Reading the clipboard is off: Privacy & Security > Paste from Other Apps"))
-        } else if store.damaged {
-            view.setFacts(nil, note: Store.damageNote)
         } else if notKept {
             view.setFacts(nil, note: L("The last copy was not kept: it could not be written to the disk"))
         } else if let n = noteShown {
             view.setFacts(nil, note: n)   // «Moved to Recently Deleted · ⌘Z» stays its few seconds (a late count wiped it)
+        } else if store.damaged {
+            view.setFacts(nil, note: Store.damageNote)
         } else if !sel.isEmpty, !picksHidden {
             let picked = entries(sel.order)
             let f = Facts(picked)

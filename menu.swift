@@ -166,8 +166,9 @@ func makeOpenWithMenu(_ picked: [Entry], store: Store, target: AnyObject, action
         guard let u = entryFiles(e, store: store).first else { return m }
         def = ws.urlForApplication(toOpen: u); apps = ws.urlsForApplications(toOpen: u)
     } else {
-        let rtf = store.reps(e.id).first?.contains { $0.type == NSPasteboard.PasteboardType.rtf.rawValue } == true
-        let t: UTType = e.kind == .image ? .png : rtf ? .rtf : .plainText
+        let reps = store.reps(e.id), rtf = reps.first?.contains { $0.type == NSPasteboard.PasteboardType.rtf.rawValue } == true
+        let pictures = reps.first?.contains { $0.type == OpenWith.flatRTFD } == true && OpenWith.styledText(reps, store: store).map { $0.containsAttachments(in: NSRange(location: 0, length: $0.length)) } == true
+        let t: UTType = e.kind == .image ? .png : pictures ? .rtfd : rtf ? .rtf : .plainText
         def = ws.urlForApplication(toOpen: t); apps = ws.urlsForApplications(toOpen: t)
     }
     if let def { apps.removeAll { $0 == def }; apps.insert(def, at: 0) }
@@ -200,7 +201,7 @@ func fileName(_ title: String, _ n: Int) -> String {
 /// Real files for an entry: its own files, its pictures as PNG files, or (to open a text) the text as a file;
 /// made in paste/, which lives 24 h, like the files of a copy.
 /// `toEdit`: opened in an app that may save into it (openwith.swift).
-func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false, toEdit: Bool = false) -> [URL] {
+func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false, toEdit: Bool = false, looked: Bool = false) -> [URL] {
     let furl = NSPasteboard.PasteboardType.fileURL.rawValue
     let reps = store.reps(e.id)
     let own = reps.compactMap { $0.first { $0.type == furl } }.compactMap { store.data($0).flatMap { String(data: $0, encoding: .utf8) }.flatMap(URL.init(string:)) }
@@ -214,7 +215,7 @@ func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false, toEdit: Bool
             let dst = folder.appendingPathComponent(p.name)
             return (try? FileManager.default.copyItem(at: store.dir.appendingPathComponent(p.rep.file!), to: dst)) != nil ? dst : nil
         }
-        if toEdit { OpenWith.handedOut(folder, e) }
+        if toEdit { OpenWith.handedOut(folder, e, looked: looked) }
         return made
     }
     // Several texts in one copy: all of them, as the preview shows them; the first one's styles stood for the whole.
@@ -222,12 +223,12 @@ func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false, toEdit: Bool
     // A password manager's copy names no file after itself: a name is seen in Finder and stays in its recents.
     let name = e.concealed ? "" : fileName(e.title, 40)
     let dst = folder.appendingPathComponent((name.isEmpty ? L("Text") : name) + (rtf != nil ? ".rtf" : ".txt"))
-    if let a = OpenWith.styledText(reps, store: store), a.containsAttachments(in: NSRange(location: 0, length: a.length)),
+    if toEdit, let a = OpenWith.styledText(reps, store: store), a.containsAttachments(in: NSRange(location: 0, length: a.length)),
        let w = a.rtfdFileWrapper(from: NSRange(location: 0, length: a.length), documentAttributes: [:]) {
         // With its pictures: as .rtf they were gone from the file, and then from the entry it was saved back into.
         let package = dst.deletingPathExtension().appendingPathExtension("rtfd")
         if (try? w.write(to: package, options: .atomic, originalContentsURL: nil)) != nil {
-            if toEdit { OpenWith.handedOut(folder, e) }
+            OpenWith.handedOut(folder, e, looked: looked)
             return [package]
         }
     }
@@ -235,7 +236,7 @@ func entryFiles(_ e: Entry, store: Store, forOpening: Bool = false, toEdit: Bool
         let t = e.text.isEmpty && e.hasText ? store.text(e.id) : e.text
         try? Data(t.utf8).write(to: dst)
     }
-    if toEdit { OpenWith.handedOut(folder, e) }
+    if toEdit { OpenWith.handedOut(folder, e, looked: looked) }
     return [dst]
 }
 
