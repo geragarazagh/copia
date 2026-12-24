@@ -78,7 +78,7 @@ enum OpenWith {
                 case .refused: continue   // a full disk: tried again
                 case .same: break
                 case .into(let id):
-                    changed.append(id)
+                    if !changed.contains(id) { changed.append(id) }
                     n.entry = id
                     if let e = store.entry(id) { n.key = held(e) }
                 }

@@ -251,7 +251,7 @@ func dayTests() {
     try! fm.removeItem(at: rf)
     check(back() == [styled] && s.entry(styled)!.text == "bold text and " && s.reps(styled)[0].contains { $0.type == "com.apple.flat-rtfd" }, "a text with a picture put in comes back with it")
     let again = entryFiles(s.entry(styled)!, store: s, forOpening: true, toEdit: true)[0]
-    check(again.pathExtension == "rtfd" && OpenWith.styledText(s.reps(styled), store: s)!.containsAttachments(in: NSRange(location: 0, length: 14)), "opened again, and shown, with its picture (\(again.lastPathComponent))")
+    check(again.pathExtension == "rtfd" && OpenWith.styledText(s.reps(styled), store: s)!.containsAttachments(in: NSRange(location: 0, length: 15)), "opened again, and shown, with its picture (\(again.lastPathComponent))")
     // What an editor leaves beside the file is not the entry's; the same words saved again are no edit.
     let c = put(Snapshot(items: [[Rep(type: str, data: Data("page words".utf8)), Rep(type: html, data: Data("<b>page words</b>".utf8))]], source: "com.apple.Safari"))
     let cf = entryFiles(s.entry(c)!, store: s, forOpening: true, toEdit: true)[0]
