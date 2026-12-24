@@ -396,6 +396,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         leaveDock()
         QLPreviewPanel.sharedPreviewPanelExists() ? QLPreviewPanel.shared().orderOut(nil) : ()
     }
+    func windowDidDeminiaturize(_ n: Notification) { reload() }   // in the Dock it was not told of what was copied and deleted
     func windowDidResize(_ n: Notification) { fitSidebar(); content.relayout() }
     func windowDidChangeScreen(_ n: Notification) { applyMinimum() }
 
@@ -424,7 +425,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         all = store.entries(deleted: pane == .deleted)
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var list = all.filter { inPane($0, pane) }
-        let (read, hit, byPicture) = store.find(q, readings: readingsOnOtherLayouts)
+        let (read, hit, byPicture) = store.find(q, among: Set(list.map(\.id)), readings: readingsOnOtherLayouts)
         found.reset(read, ids: byPicture)
         foundShort.reset(read, ids: byPicture)
         if !q.isEmpty { list = list.filter { hit.contains($0.id) } }
@@ -497,10 +498,11 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     func selectionChanged(to ids: Set<Int64>, cursor: Int64? = nil) {
         let before = order
         var o = order.filter { ids.contains($0) }
-        let added = shown.map(\.id).filter { ids.contains($0) && !o.contains($0) }
+        let had = Set(o)
+        let added = shown.map(\.id).filter { ids.contains($0) && !had.contains($0) }
         if ids.count == shown.count && shown.count > 1 && added.count > 1 && before.count < shown.count - 1 {
             // ⌘A: the picks keep their numbers, the rest follow in the order of copying (as Selection.all).
-            o += shown.sorted { $0.copied < $1.copied }.map(\.id).filter { !o.contains($0) }
+            o += shown.sorted { $0.copied < $1.copied }.map(\.id).filter { !had.contains($0) }
         } else if let c = cursor, added.contains(c), added.count > 1, let ci = shown.firstIndex(where: { $0.id == c }),
                   let first = shown.firstIndex(where: { $0.id == added.first }), ci < first {
             o += added.reversed()   // a range stretched upwards: picked from the anchor up
@@ -634,6 +636,8 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     /// ⌘⌫: no question, into Recently Deleted; ⌘Z (Edit > Undo) brings the same items back. In Recently Deleted
     /// itself it is Finder's «Delete Immediately…», which asks, since nothing brings that back.
     @objc func moveToRecentlyDeleted(_ sender: Any?) {
+        // ⌘⌫ with the caret in the search deletes there, as in every text field: the menu took the key and the picked items went.
+        if sender is NSMenuItem, NSApp.currentEvent?.type == .keyDown, let ed = window?.firstResponder as? SearchEditor { ed.deleteToBeginningOfLine(nil); return }
         let ids = order
         guard !ids.isEmpty else { return }
         if pane == .deleted { deleteImmediately(sender); return }

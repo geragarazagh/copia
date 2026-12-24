@@ -310,6 +310,7 @@ final class SettingsView: FlippedLayout {
         guard let o = owner, let k = (keep.selectedItem?.representedObject as? String).flatMap(Keep.init) else { return }
         let apply = {
             o.store.keep = k
+            guard o.store.keep == k else { self.refresh(); NSSound.beep(); return }   // not written: nothing goes by it
             o.store.eraseOlder(than: k)
             o.store.purge()
             o.reload()

@@ -283,6 +283,45 @@ func dayTests() {
     sw = false; check(q.left == 1 && pb.string(forType: .string) == "queue two", "and the second follows"); _ = wait(0.3) { false }
     q.close()
 
+    // The page a text came from is no part of what it is: copied in Chrome and in Notes it is one entry; kept twins become one.
+    func fromPage(_ t: String, _ u: String) -> Snapshot { Snapshot(items: [[Rep(type: str, data: Data(t.utf8)), Rep(type: "org.chromium.source-url", data: Data(u.utf8))]], source: "com.google.Chrome") }
+    let web = put(fromPage("one sentence", "https://a.example/1"))
+    check(s.entry(web)!.page == "https://a.example/1" && put(fromPage("one sentence", "https://b.example/2")) == web && put(textSnap("one sentence", app: "com.apple.Notes")) == web, "the same words from two pages and from Notes")
+    do {
+        let o = tmpDir("twins"); defer { try? fm.removeItem(at: o) }
+        var os: Store! = try! Store(dir: o)
+        let (e, it) = prepare(textSnap("kept twice"), dir: o, at: now.addingTimeInterval(-60))!
+        _ = os.add(e, it); os = nil
+        var db: OpaquePointer?
+        sqlite3_open(o.appendingPathComponent("copia.sqlite").path, &db)
+        sqlite3_exec(db, """
+            INSERT INTO entries(copied, app, kind, title, text, bytes, count, digest, url, ckey, chars)
+              SELECT copied + 30, 'com.google.Chrome', kind, title, text, bytes, count, 'web', 'https://a.example/1', ckey || '|page', chars FROM entries;
+            INSERT INTO reps(entry, item, type, data) SELECT 2, item, type, data FROM reps WHERE entry = 1; PRAGMA user_version = 6;
+            """, nil, nil, nil)
+        sqlite3_close(db)
+        os = try! Store(dir: o)
+        check(os.entries().map(\.id) == [2] && os.entry(2)!.page != nil && os.reps(2).count == 1, "twins of version 6 are one, the newest (\(os.entries().map(\.id)))")
+    }
+    // What goes by its age goes as thoroughly as by hand; a period of a newer Copia deletes nothing.
+    let old = "an-old-password-of-long-ago"
+    _ = put(textSnap(old), at: now.addingTimeInterval(-40 * day))
+    s.setSetting("keep", "5y"); s.purge(); check(s.search(old).count == 1, "a keep period nobody here knows: nothing goes")
+    s.keep = .days30; s.purge()
+    let disk = ["copia.sqlite", "copia.sqlite-wal"].reduce(Data()) { $0 + ((try? Data(contentsOf: d.appendingPathComponent($1))) ?? Data()) }
+    check(s.search(old).isEmpty && disk.range(of: Data(old.utf8)) == nil, "gone with time: its words are out of the file")
+    // Found only in Recently Deleted: the other keyboard layouts are still tried.
+    let ru = put(textSnap("привет")), gone = put(textSnap("ghbdtn")); s.delete([gone])
+    let found = s.find("ghbdtn", among: Set(s.entries().map(\.id))) { _ in ["привет"] }
+    check(found.hits.contains(ru) && found.query == "привет", "a match nobody sees does not stop the search")
+    // A picture with its app's own data goes back with it.
+    let slide = put(Snapshot(items: [[Rep(type: png, data: testImage("K", (0.3, 0.3, 0.9))), Rep(type: "com.apple.iWork.TSPNativeData", data: Data("native".utf8)), Rep(type: html, data: Data("<img>".utf8))]], source: "com.apple.iWork.Keynote"))
+    Copia.write([(s.entry(slide)!, s.reps(slide))], store: s, to: pb)
+    check(pb.data(forType: .init("com.apple.iWork.TSPNativeData")) == Data("native".utf8) && pb.data(forType: .html) == nil && pb.string(forType: .fileURL) != nil, "a Keynote object is still one in Keynote, a picture elsewhere")
+    // Nowhere to paste: said (App), not nothing.
+    let paster = Paster(); var missed = 0; paster.missed = { missed += 1 }
+    paster.paste(into: nil); check(missed == 1, "no app to paste into: it is told")
+
     // Copied and quit at once.
     let m = Monitor(pb)
     pb.clearContents(); pb.setString("copied, then quit", forType: .string)
@@ -673,6 +712,11 @@ func orderTests() {
 
 // MARK: capture
 
+/// Promises a text and never gives it (`hang NAME`, a process of its own).
+final class NeverGiven: NSObject, NSPasteboardItemDataProvider {
+    func pasteboard(_ p: NSPasteboard?, item: NSPasteboardItem, provideDataForType t: NSPasteboard.PasteboardType) { Thread.sleep(forTimeInterval: 60) }
+}
+
 /// Writes `write` to `pb` and waits for the monitor; returns what it captured (nil = nothing within `timeout`).
 func captured(_ m: Monitor, _ pb: NSPasteboard, timeout: Double = 1.5, _ write: () -> Void) -> (Snapshot?, Double) {
     var got: Snapshot?
@@ -738,6 +782,18 @@ func captureTests(_ pb: NSPasteboard, general: Bool) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { pb.setString("late text", forType: .string) }
     }
     check(s.flatMap { String(data: $0.items[0][0].data!, encoding: .utf8) } == "late text", "empty read retried: late write caught after \(String(format: "%.2f", t)) s")
+
+    // An app that promises and hangs holds up its own copy, not the ones made after it.
+    if !general {
+        Monitor.patience = 0.6
+        let hung = Process(); hung.executableURL = URL(fileURLWithPath: argv[0]); hung.arguments = ["hang", pb.name.rawValue]
+        let said = Pipe(); hung.standardOutput = said; try! hung.run(); _ = said.fileHandleForReading.availableData
+        _ = wait(0.6) { false }   // seen, and being read
+        (s, t) = captured(m, pb, timeout: 4) { pb.clearContents(); pb.setString("after the hung one", forType: .string) }
+        check(s.flatMap { String(data: $0.items[0][0].data ?? Data(), encoding: .utf8) } == "after the hung one", "a copy made while another app hangs is recorded (\(String(format: "%.1f", t)) s)")
+        hung.terminate(); hung.waitUntilExit()
+        Monitor.patience = 5; _ = wait(0.3) { false }
+    }
 
     // The copying app's own declaration wins over the app in front.
     (s, _) = captured(m, pb) { pb.clearContents(); pb.writeObjects([item([(str, Data("from KeePassXC".utf8)), ("org.nspasteboard.source", Data("org.keepassxc.keepassxc".utf8))])]) }
@@ -947,6 +1003,10 @@ case "migrate" where argv.count == 3:   // opens a copy of a real history with t
     let live = st.entries(), gone = st.entries(deleted: true)
     print("live \(live.count), recently deleted \(gone.count), keys \(live.filter { $0.key != nil }.count + gone.filter { $0.key != nil }.count)")
     exit(0)
+case "hang" where argv.count == 3:   // capture's helper: an app that promised a text and hangs
+    let p = NSPasteboard(name: .init(argv[2])), it = NSPasteboardItem(), never = NeverGiven()
+    it.setDataProvider(never, forTypes: [.string]); p.clearContents(); p.writeObjects([it])
+    print("ready"); fflush(stdout); RunLoop.main.run(until: Date(timeIntervalSinceNow: 60)); exit(0)
 case "readtiff" where argv.count == 3:   // copy's helper: another process asking for the TIFF
     let d = NSPasteboard(name: .init(argv[2])).pasteboardItems?.first?.data(forType: .tiff)
     print(d.flatMap { NSBitmapImageRep(data: $0) }?.pixelsWide ?? 0); exit(0)

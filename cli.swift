@@ -467,6 +467,7 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
             let n = s.olderThan(k)
             if n > 0 && !yes { cliFail("\(n) older \(n == 1 ? "item" : "items") would be deleted immediately: add --yes.") }
             s.keep = k
+            guard s.keep == k else { cliFail("Nothing was changed: the history could not be written.") }
             s.eraseOlder(than: k)
             s.purge()
             appReload(dataDir)
@@ -661,6 +662,7 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
         if json {
             var d = entryDict(e, dir: dataDir, full: true)
             if let t = s.pictureText(id), !t.isEmpty { d["pictureText"] = t }
+            if e.kind == .files { d["paths"] = entryFiles(e, store: s).map(\.path) }
             cliJSON(d)
         }
         if e.kind == .image, let thumb = e.thumb {

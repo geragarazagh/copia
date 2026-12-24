@@ -48,6 +48,14 @@ enum Copia {
                             it.setString(dst.standardizedFileURL.absoluteString, forType: .fileURL)   // absolute: a relative URL writes nothing
                         }
                         it.setData(d, forType: .png)
+                        // One picture alone also keeps what its own app wrote beside it (a Keynote object, a PDF): pasted back there it
+                        // was a flat picture. Words, pages and addresses stay out: an app would take them for the picture.
+                        if images == 1, sel.count == 1, items.count == 1 {
+                            let common: Set<String> = ["public.png", "public.tiff", "public.html", "public.rtf", "com.apple.flat-rtfd", "com.apple.webarchive", "public.url", "public.url-name", "org.nspasteboard.source"]
+                            for r in reps where !common.contains(r.type) && !r.type.hasSuffix("plain-text") && !r.type.hasPrefix("org.chromium") && !r.type.hasPrefix("com.apple.linkpresentation") {
+                                if let v = store.data(r) { it.setData(v, forType: .init(r.type)) }
+                            }
+                        }
                         let p = TIFFProvider(png: src)
                         it.setDataProvider(p, forTypes: [.tiff])   // made only when an app asks: a 5K screenshot is 60 MB as TIFF
                         providers.append(p)
@@ -180,7 +188,8 @@ enum Copia {
             .flatMap { $0.timeIntervalSince(made) > 5 ? $0 : nil }
     }
 
-    /// Temporary paste files live 24 h; the rest of them go at launch, but for those open in another app (Open With), which has
+    /// Temporary paste files live 24 h, through a launch too: a picture waiting in a Telegram draft is read from its file only
+    /// at Send. `all`: every one, but for those open in another app (Open With), which has
     /// yet to save. A file written after Copia made it and not taken back (openwith.swift) is a person's own work: it stays 30 days. `held`: files the clipboard still names, which
     /// it does after Copia was started anew, by an update too; without them the next ⌘V of a picture gave nothing.
     static func cleanPasteFolder(_ store: Store, all: Bool, held: [URL] = [], now: Date = Date()) {

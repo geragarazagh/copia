@@ -541,6 +541,7 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         entry = store.entry(e.id)
         Thumbs.shared.forget(e.id)
         panel?.reload()
+        panel?.afterChange()
     }
 
     private func hasStyle(_ s: NSTextStorage) -> Bool {
@@ -554,9 +555,10 @@ final class PreviewController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     @objc func revertToOriginal() {
         guard let e = entry else { return }
         edited = false
-        store.revert(e.id)
+        guard store.revert(e.id) else { panel?.note(L("Nothing was put back: the history could not be written")); return }
         Thumbs.shared.forget(e.id)
         panel?.reload()
+        panel?.afterChange()
         if let fresh = store.entry(e.id) {
             entry = fresh
             if textView == nil { load(fresh); return }   // a picture

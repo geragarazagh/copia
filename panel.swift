@@ -161,7 +161,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         let pool = kindToken.map { k in all.filter { inPane($0, k) } } ?? all
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if q.isEmpty { shown = pool; found.reset("", ids: []) } else {
-            let (read, hit, byPicture) = store.find(q, readings: readingsOnOtherLayouts)
+            let (read, hit, byPicture) = store.find(q, among: Set(pool.map(\.id)), readings: readingsOnOtherLayouts)
             found.reset(read, ids: byPicture)
             shown = pool.filter { hit.contains($0.id) }
         }
@@ -567,6 +567,9 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func note(_ text: String) {
         noteShown = text
         view.setFacts(nil, note: text)
+        if NSWorkspace.shared.isVoiceOverEnabled, isVisible, let w = window {
+            NSAccessibility.post(element: w, notification: .announcementRequested, userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        }
         let mine = text
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
             guard let self, self.noteShown == mine else { return }

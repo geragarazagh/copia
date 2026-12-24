@@ -79,7 +79,7 @@ final class App: NSObject, NSApplicationDelegate {
             exit(3)
         }
         OpenWith.takeBack(store)
-        Copia.cleanPasteFolder(store, all: true, held: trial ? [] : Copia.filesOnClipboard())
+        Copia.cleanPasteFolder(store, all: false, held: trial ? [] : Copia.filesOnClipboard())
         store.purge()
         panel = PanelController(store: store, monitor: monitor)
         queue = PasteQueue(store: store)
@@ -95,9 +95,12 @@ final class App: NSObject, NSApplicationDelegate {
             guard let self, let (ids, plain) = self.lastPaste else { return }
             self.lastPaste = nil
             self.queue.add(ids, plain: plain)
+            // Copia's own window was in front, or the app that was has quit: Return closed the panel and nothing said why.
+            if self.browser.isVisible { self.browser.flashStatus(String(format: L("Copied: %@"), counted(ids.count, "object|objects"))) }
         }
+        Paster.refused = { [weak self] in self?.paster.denied() }
         paster.denied = { [weak self] in self?.paster.missed(); self?.explainPasting() }
-        paster.after = { [weak self] in self?.queue.resume() }
+        paster.after = { [weak self] in self?.lastPaste = nil; self?.queue.resume() }
         panel.pasteInto = { [weak self] app in self?.lastPaste = self?.panel.lastPasted; self?.paster.paste(into: app) }
         // The big window's Paste: into the app that was in front before Copia's window.
         browser.pasteInto = { [weak self] in
@@ -499,6 +502,7 @@ final class App: NSObject, NSApplicationDelegate {
                 queue.add(picked.map(\.id), plain: plain)
                 return "error: Copia itself is in front: copied only"
             }
+            lastPaste = (picked.map(\.id), plain)   // the panel's last one joined the queue in its place when this one missed
             paster.paste(into: front)
             return "ok"
         case "allow-paste":

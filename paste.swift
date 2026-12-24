@@ -31,8 +31,13 @@ final class Paster {
     var fresh: () -> Bool = { trialDeny ? false : Paster.runFresh(pid: 0) }
     /// Sends ⌘V to the process: from Copia itself when macOS lets it, else from a fresh copy. Tests set it.
     var post: (pid_t) -> Void = { pid in
-        if Paster.allowedHere() { Paster.commandV(to: pid) } else { DispatchQueue.global(qos: .userInitiated).async { _ = Paster.runFresh(pid: pid) } }
+        if Paster.allowedHere() { Paster.commandV(to: pid) } else { DispatchQueue.global(qos: .userInitiated).async {
+            if Paster.runFresh(pid: pid) { return }
+            DispatchQueue.main.async { Paster.allowedFresh = false; Paster.refused() }   // turned off since: every Return went into nothing until a restart
+        } }
     }
+    /// A paste a fresh copy said it could not make (App: as when pasting is off).
+    static var refused: () -> Void = {}
     /// No permission: the app explains, once (App.explainPasting).
     var denied: () -> Void = {}
     /// The app never came forward: the picks are on the clipboard and nothing was pasted.
@@ -45,7 +50,7 @@ final class Paster {
     /// Pastes what is on the clipboard into `app`: brought to the front first when it is not (the big window's Paste),
     /// then ⌘V once it is. Nothing happens for Copia itself or a process that is gone.
     func paste(into app: NSRunningApplication?) {
-        guard let app, !app.isTerminated, app.processIdentifier != getpid() else { return }
+        guard let app, !app.isTerminated, app.processIdentifier != getpid() else { missed(); return }
         guard allowed() else {
             // Maybe turned on since Copia started: a fresh copy knows.
             let fresh = self.fresh

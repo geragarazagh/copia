@@ -49,8 +49,8 @@ struct Selection: Equatable {
     /// (`list` is newest first, as the panel shows it). 0.4 renumbered everything in copy order, so three rows picked
     /// 1, 2, 3 from the top read 3, 2, 1 after ⌘A (his recording of the big window).
     mutating func all(_ list: [Int64]) {
-        let kept = order.filter { list.contains($0) }
-        order = kept + list.reversed().filter { !kept.contains($0) }
+        let all = Set(list), kept = order.filter(all.contains), had = Set(kept)
+        order = kept + list.reversed().filter { !had.contains($0) }
         anchor = list.first; base = []; cursor = list.first
     }
 
