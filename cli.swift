@@ -478,6 +478,7 @@ private func entryDict(_ e: Entry, dir: URL, full: Bool = false) -> [String: Any
             guard s.keep == k else { cliFail("Nothing was changed: the history could not be written.") }
             s.eraseOlder(than: k)
             s.cleanFiles()
+            if !cliRunning() { Store.dropHalves(in: dataDir) }   // as erase does
             appReload(dataDir)
         }
         print(keepName(s.keep)); exit(0)

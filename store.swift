@@ -44,8 +44,9 @@ final class Store {
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)   // also when the folder was there
         // No base and a copy of it: the history was thrown away by hand, and must not live on in the copy.
         // One cut to nothing is no such thing: SQLite would take it for a new history, and the next copy would be of that.
-        let size = (try? fm.attributesOfItem(atPath: dir.appendingPathComponent("copia.sqlite").path))?[.size] as? Int
-        if size == nil { Store.dropCopies(in: dir) } else if size == 0 { _ = Store.mend(in: dir) }
+        var st = stat()
+        if lstat(dir.appendingPathComponent("copia.sqlite").path, &st) != 0 { if errno == ENOENT { Store.dropCopies(in: dir) } }
+        else if st.st_size == 0, Store.canMend(in: dir), !Store.mend(in: dir) { throw StoreError(message: "The history file is empty, and its copy could not be put in its place.") }
         try open()
         try bringUpToDate()
         fillSearch()
@@ -771,11 +772,19 @@ final class Store {
             // It takes no file made beforehand; until the line after, the folder's 0700 keeps it.
             ok = sqlite3_exec(ro, "VACUUM INTO \(quoted(new.path))", nil, nil, nil) == SQLITE_OK
             chmod(new.path, 0o600)
+            ok = ok && onDisk(new)
         }
         sqlite3_close_v2(ro)
         if ok { ok = !isDamaged(new) }
         if !ok { drop(new) }
         return ok
+    }
+    /// Handed to the drive before it takes the place of a good one.
+    private static func onDisk(_ file: URL) -> Bool {
+        let fd = Darwin.open(file.path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        return fsync(fd) == 0
     }
     private static func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "''") + "'" }
 
@@ -930,7 +939,7 @@ final class Store {
         }
         sqlite3_close_v2(old)
         ok = ok && run("INSERT OR REPLACE INTO settings(key, value) VALUES ('mended', '\(now.timeIntervalSince1970)')") && run("COMMIT")
-        ok = sqlite3_close(c) == SQLITE_OK && ok && !isDamaged(new)
+        ok = sqlite3_close(c) == SQLITE_OK && ok && !isDamaged(new) && onDisk(new)
         guard ok else { drop(new); return false }
         // The old base's log belongs to the old base: left there, it would be read into the new one.
         unlink(base.path + "-wal"); unlink(base.path + "-shm")

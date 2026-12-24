@@ -234,10 +234,11 @@ final class App: NSObject, NSApplicationDelegate {
         guard !copying, store.copyDue() else { return }
         copying = true
         DispatchQueue.global(qos: .utility).async { [weak self, dir = store.dir] in
-            let made = Store.writeCopy(in: dir)
+            let made = Store.writeCopy(in: dir), bad = !made && Store.isDamaged(in: dir)
             DispatchQueue.main.async {
                 self?.copying = false
                 if made { self?.store.keepCopy() } else { Store.dropHalves(in: dir) }
+                if bad { self?.store.setDamaged(); self?.mend() }   // found by the day's look, before anything ran into it
             }
         }
     }
