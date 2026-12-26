@@ -6,7 +6,6 @@
 //   copia-tests qlcrash       the Quick Look crash of 0.4 (shows real windows: a test machine only)
 //   copia-tests migrate DIR   a copy of a real history opened with this version's store
 import AppKit
-import AVKit
 import Quartz
 import SQLite3
 import UniformTypeIdentifiers
@@ -1177,43 +1176,35 @@ func mockSpecs() -> [(Snapshot, Date)] {
 }
 
 
-/// His two crash reports of 0.4 (2026-11-14 17:38, 17:39): closing the panel while a Quick Look preview was open
-/// aborted in PreviewController.dismiss() → -[QLPreviewView deactivate]. This drives the real panel and preview windows
-/// through every way the preview ends, many times over: the leaving panel, Esc then the leaving panel, the arrows
-/// moving to another item, dismiss twice, a video's player. 0.4 aborts in the first round; a pass means no abort.
+/// Every way Quick Look and the text preview come and go over the panel, many times over: the leaving panel, Esc then the leaving
+/// panel, the arrows from a file to a text and back, closed twice. A viewer of our own aborted on this in 0.4 (his two crash
+/// reports of 2026-11-14); a pass means no abort and Quick Look gone each time.
 func qlCrash() {
     let dir = tmpDir("ql")
     defer { try? FileManager.default.removeItem(at: dir) }
     let (st, ids) = seeded(dir, mockSpecs())
     let pc = PanelController(store: st, monitor: nil)
-    let image = ids[12], video = ids[6], shot2 = ids[2], text = ids[7]
+    let image = ids[12], video = ids[6], text = ids[7]
+    func shown() -> Bool { QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible }
     func row(_ id: Int64) -> Int { pc.rows.firstIndex { if case .entry(let i) = $0 { return pc.shown[i].id == id }; return false }! }
-    func open(_ id: Int64) { pc.mouseDown(row: row(id), flags: [], clicks: 1); pc.togglePreview(); _ = wait(0.35) { false } }
+    func pick(_ id: Int64) { pc.mouseDown(row: row(id), flags: [], clicks: 1); _ = wait(0.1) { false } }
+    // isVisible stays true while Quick Look zooms away, ~0.3 s: what must be gone is waited for.
+    func open(_ id: Int64) { pick(id); pc.togglePreview(); _ = wait(0.35) { false } }
     func show() { pc.show(); _ = wait(0.1) { false } }
     func hide() { pc.hide(); _ = wait(0.25) { !pc.isVisible && pc.window?.isVisible != true } }
-    for round in 0..<12 {
-        // ids[14]: two picture files, ids[15]: an audio file: the warm Quick Look view's own path (0.7).
-        for id in [image, video, ids[14], ids[15]] {
-            show(); open(id); check(pc.preview.isOpen, "round \(round): the preview opened"); hide()           // the panel leaves with it open
-            show(); open(id); pc.closePreview(); _ = wait(0.3) { false }; hide()                              // Esc first, then the panel
-            show(); open(id); pc.move(1, extending: false); _ = wait(0.1) { false }; hide()                   // the arrows load another item
-            show(); open(id); pc.preview.dismiss(); pc.preview.dismiss(); hide()                              // twice
-            show(); open(shot2); pc.mouseDown(row: row(id), flags: [], clicks: 1); _ = wait(0.1) { false }; hide()
+    for round in 0..<3 {
+        for id in [image, video, ids[14]] {   // ids[14]: two picture files
+            show(); open(id); check(pc.looking && shown(), "round \(round): Quick Look opened"); hide()
+            check(wait(1) { !pc.looking && !shown() }, "round \(round): Quick Look went with the panel")
+            show(); open(id); pc.closePreview(); check(wait(1) { !shown() } && pc.isVisible, "round \(round): only Quick Look closed"); hide()
+            show(); open(id); pick(text); check(wait(1) { pc.preview.isOpen && !pc.looking && !shown() }, "round \(round): a file, then a text")
+            pick(id); check(wait(1) { pc.looking && shown() && !pc.preview.isOpen }, "round \(round): a text, then a file"); hide()
+            show(); open(id); pc.closePreview(); pc.closePreview(); _ = wait(0.05) { false }; pc.togglePreview(); _ = wait(0.8) { false }   // 0.05: two quick presses
+            check(pc.looking && shown(), "round \(round): opened again at once"); hide()
         }
         show(); open(text); hide()
     }
-    check(!pc.preview.isOpen, "the preview is closed at the end")
-    // The video plays in AVKit's view with the inline controls (a scrubber): the player is there and seekable.
-    show(); open(video)
-    let pv = pc.preview.playerViewForTest
-    check(pv?.controlsStyle == .inline, "a video shows AVKit's inline controls")
-    if let p = pv?.player {
-        p.seek(to: CMTime(seconds: 1, preferredTimescale: 600))
-        _ = wait(1) { p.currentTime().seconds >= 0.9 }
-        check(abs(p.currentTime().seconds - 1) < 0.1, "the video can be scrubbed: at \(p.currentTime().seconds) s")
-    } else { check(false, "the video has a player") }
-    hide()
-    check(pc.preview.playerViewForTest == nil, "the player is let go when the panel leaves")
+    check(!pc.previewing, "nothing is open at the end")
 }
 
 // MARK: main

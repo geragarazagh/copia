@@ -365,7 +365,6 @@ final class App: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ n: Notification) {
         panel.preview.save()   // a text being edited in the preview (⌘Q there quits through the main menu)
-        panel.preview.closeWarm()
         browser.saveLayout()
         // Copies on their way into the history: the one on the clipboard, and those being made ready.
         if !trial, let s = monitor.lastCopy() { prepareCopy(s) }

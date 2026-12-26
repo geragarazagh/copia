@@ -515,8 +515,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         updateStatus()
         validateToolbar()
         if QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible {
-            window?.refreshPreviewItems()
-            QLPreviewPanel.shared().reloadData()
+            look.show(QLPreviewPanel.shared())
         }
     }
 
@@ -578,6 +577,12 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
         else if !showInFinder(picked, store: store), picked.contains(where: { $0.kind == .files }) { flashStatus(L("The file is not there any more")) }
     }
     @objc func openInBrowserFromMenu(_ sender: Any?) { openInBrowser(picked) }
+    @objc func revertFromMenu(_ sender: Any?) {
+        if !revertToOriginal(picked, store: store) { flashStatus(L("Nothing was put back: the history could not be written")) }
+        reload()
+        if QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible { look.show(QLPreviewPanel.shared()) }
+        panelReload()
+    }
 
     /// The list keys of Settings in this window (keys.swift): the same verbs on the selection, but nothing is pasted and
     /// the window stays, so Paste's key (Return) copies and Paste as Plain Text's copies plain text (his answer
@@ -790,6 +795,19 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
 
     @objc func showViewOptions(_ sender: Any?) { ViewOptions.shared.toggle(for: self) }
 
+    /// Space: the picked items in Quick Look (look.swift); the arrows move the selection in the view under it, as in Finder.
+    lazy var look: Look = {
+        let l = Look(store: store)
+        l.picked = { [weak self] in self?.picked ?? [] }
+        l.rect = { [weak self] in self?.content.items?.pictureRect(for: $0) }
+        l.key = { [weak self] e in
+            guard e.type == .keyDown, [123, 124, 125, 126].contains(e.keyCode), let v = self?.content.items?.keyView else { return false }
+            v.keyDown(with: e)
+            return true
+        }
+        return l
+    }()
+
     @objc func quickLook(_ sender: Any?) {
         let p = QLPreviewPanel.shared()!
         if p.isVisible { p.orderOut(nil) } else { p.makeKeyAndOrderFront(nil) }
@@ -845,7 +863,7 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
     static let verbs = ItemVerbs(paste: #selector(pasteIntoApp(_:)), pastePlain: #selector(pastePlainIntoApp(_:)), copy: #selector(copy(_:)),
                                  copyPlain: #selector(copyAsPlainText(_:)), share: #selector(shareFromMenu(_:)),
                                  openInBrowser: #selector(openInBrowserFromMenu(_:)), showInFinder: #selector(showInFinderFromMenu(_:)),
-                                 showInBrowser: #selector(showInBrowserFromMenu(_:)),
+                                 showInBrowser: #selector(showInBrowserFromMenu(_:)), revert: #selector(revertFromMenu(_:)),
                                  delete: #selector(moveToRecentlyDeleted(_:)))
 
     /// The right-click on empty space, as Finder's: the views, Sort By, Show View Options.
@@ -931,13 +949,8 @@ final class BrowserController: NSObject, NSWindowDelegate, NSMenuItemValidation 
 
 // MARK: the window and Quick Look
 
-final class BrowserWindow: NSWindow, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
+final class BrowserWindow: NSWindow {
     weak var owner: BrowserController?
-    private var previewURLs: [URL] = []
-    private var previewIDs: [Int64] = []   // whose each of them is: an entry of several files or pictures gives several
-    /// One file per entry for as long as the window lives: Quick Look finds the item again by its URL to zoom out of
-    /// its picture (a new temporary file on every call made it fade in instead; test machine, 2026-11-14).
-    private var files: [Int64: (digest: String, urls: [URL])] = [:]   // the digest: an edited text is another file
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         // Leave frames within the screen alone so macOS tiling halves (which reach a few pt past visibleFrame) are not trimmed.
@@ -947,57 +960,10 @@ final class BrowserWindow: NSWindow, QLPreviewPanelDataSource, QLPreviewPanelDel
 
     override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
     override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
-        panel.dataSource = self
-        panel.delegate = self
-        refreshPreviewItems()
+        panel.styleMask.remove(.nonactivatingPanel)   // the ⌥⌘C panel's way (panel.swift), and there is one Quick Look for both
+        owner?.look.take(panel)
     }
-    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
-        panel.dataSource = nil; panel.delegate = nil
-        // A password's text was made a file only to be looked at: it goes with the look, not a day later.
-        // A minute later: its own Open With button may have handed the file to another app.
-        let gone = concealed.flatMap { id in (files.removeValue(forKey: id)?.urls ?? []).filter { $0.path.contains("/paste/\(id)_") } }
-        concealed = []
-        DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
-            for d in gone.map({ $0.deletingLastPathComponent() }) where OpenWith.saved(d).files.isEmpty && !OpenWith.worked(d) { try? FileManager.default.removeItem(at: d) }
-        }
-    }
-    private var concealed: Set<Int64> = []
-
-    /// What Quick Look shows: the picked items in pick order, each as a real file (a text as a .txt or .rtf, made in
-    /// paste/, which lives 24 h; Quick Look has an Open With button of its own, and what is saved there comes back: openwith.swift); the one under the cursor first when it is picked.
-    func refreshPreviewItems() {
-        previewURLs = []; previewIDs = []
-        guard let o = owner else { return }
-        for e in o.picked {
-            var urls = files[e.id].flatMap { $0.digest == e.digest && $0.urls.allSatisfy {   // one written in since is not what the entry holds (Revert to Original)
-                let d = $0.deletingLastPathComponent()
-                return FileManager.default.fileExists(atPath: $0.path) && !(OpenWith.isFolder(d) && (OpenWith.worked(d) || !OpenWith.saved(d).files.isEmpty))
-            } ? $0.urls : nil }
-            if urls == nil { urls = entryFiles(e, store: o.store, forOpening: true, toEdit: true, looked: true); files[e.id] = (e.digest, urls!) }
-            if e.concealed { concealed.insert(e.id) }
-            previewURLs += urls!
-            previewIDs += urls!.map { _ in e.id }
-        }
-    }
-
-    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { previewURLs.count }
-    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt i: Int) -> QLPreviewItem! { previewURLs[i] as NSURL }
-
-    /// Quick Look zooms out of the item's picture and back into it (its own motion, Apple's).
-    func previewPanel(_ panel: QLPreviewPanel!, sourceFrameOnScreenFor item: QLPreviewItem!) -> NSRect {
-        guard let o = owner, let u = item.previewItemURL, let i = previewURLs.firstIndex(of: u),
-              let r = o.content.items?.pictureRect(for: previewIDs[i]) else { return .zero }
-        return r
-    }
-
-    func previewPanel(_ panel: QLPreviewPanel!, handle e: NSEvent!) -> Bool {
-        // The arrows move the selection in the view under Quick Look, as in Finder.
-        if e.type == .keyDown, [123, 124, 125, 126].contains(e.keyCode), let v = owner?.content.items?.keyView {
-            v.keyDown(with: e)
-            return true
-        }
-        return false
-    }
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) { owner?.look.leave(panel) }
 }
 
 extension NSToolbarItem.Identifier {

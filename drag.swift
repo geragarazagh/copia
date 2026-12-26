@@ -43,7 +43,9 @@ enum Drag {
     static func webloc(_ e: Entry, url: URL, store: Store) -> URL? {
         let folder = Copia.pasteFolder(store, e.id)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let name = e.concealed ? "" : fileName(shownTitle(e), 60)
+        // A link with no title is titled by its address, which as a file name read «https---www…»: the host then.
+        let title = shownTitle(e)
+        let name = e.concealed || title.contains("://") ? "" : fileName(title, 60)
         // A concealed one says no host either: a password that reads as a host («fluffy.cat») is a link here.
         let dst = folder.appendingPathComponent((name.isEmpty ? (e.concealed ? nil : url.host) ?? L("Link") : name) + ".webloc")
         guard let d = try? PropertyListSerialization.data(fromPropertyList: ["URL": url.absoluteString], format: .xml, options: 0),

@@ -350,6 +350,8 @@ struct Facts {
     init(_ entries: [Entry]) {
         let n = entries.count
         head = n == 1 ? kindLabel(entries[0]) : counted(n, "object|objects")
+        // One link: where it leads. Its row shows a title or a cut line, and Quick Look writes the bare host over any title given it.
+        if n == 1, entries[0].kind == .link { parts = [entries[0].address]; return }
         var ch = 0, wd = 0, tk = 0.0
         for e in entries where e.kind != .files && e.kind != .image {
             guard let c = TextStats.shared.counts(e) else { complete = false; continue }

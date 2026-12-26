@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 
 /// The verbs of the item menu, as the window's own selectors.
 struct ItemVerbs {
-    var paste, pastePlain, copy, copyPlain, share, openInBrowser, showInFinder, showInBrowser, delete: Selector
+    var paste, pastePlain, copy, copyPlain, share, openInBrowser, showInFinder, showInBrowser, revert, delete: Selector
 }
 
 /// The item menu for these picks, in the one fixed order.
@@ -43,8 +43,19 @@ func makeItemMenu(_ picked: [Entry], target: AnyObject, verbs v: ItemVerbs, keys
     if !picked.isEmpty && picked.allSatisfy({ $0.kind == .files }) { _ = add(L("Show in Finder"), v.showInFinder, HotKey(code: 15, mods: 256)) }   // ⌘R
     if !picked.isEmpty && picked.allSatisfy({ $0.page != nil }) { _ = add(L("Show in Browser"), v.showInBrowser, HotKey(code: 15, mods: 256)) }   // ⌘R
     m.addItem(.separator())
+    // A picture changed in another app: Quick Look, which shows it, has no such button as a text's preview has.
+    if !picked.isEmpty && picked.allSatisfy({ store.hasOriginal($0.id) }) { _ = add(L("Revert to Original"), v.revert) }
     _ = add(L("Delete"), v.delete, keys.delete)
     return m
+}
+
+/// The entries as they were copied; false when one could not be written.
+func revertToOriginal(_ picked: [Entry], store: Store) -> Bool {
+    var ok = true
+    for e in picked where store.hasOriginal(e.id) {
+        if store.revert(e.id) { Thumbs.shared.forget(e.id) } else { ok = false }
+    }
+    return ok
 }
 
 /// Each link's page in the default browser.
@@ -75,7 +86,8 @@ func showInFinder(_ picked: [Entry], store: Store) -> Bool {
 extension PanelController: NSMenuDelegate {
     static let verbs = ItemVerbs(paste: #selector(menuPaste), pastePlain: #selector(menuPastePlain), copy: #selector(menuCopy),
                                  copyPlain: #selector(menuCopyPlain), share: #selector(menuShare), openInBrowser: #selector(menuOpenInBrowser),
-                                 showInFinder: #selector(menuShowInFinder), showInBrowser: #selector(menuShowInBrowser), delete: #selector(menuDelete))
+                                 showInFinder: #selector(menuShowInFinder), showInBrowser: #selector(menuShowInBrowser),
+                                 revert: #selector(menuRevert), delete: #selector(menuDelete))
 
     func contextMenu(row: Int) -> NSMenu? {
         guard row >= 0, row < rows.count, case .entry(let i) = rows[row] else { return emptyMenu() }
@@ -143,6 +155,13 @@ extension PanelController: NSMenuDelegate {
     }
 
     @objc func menuDelete() { deleteSelection() }
+    @objc func menuRevert() {
+        preview.save()
+        if !revertToOriginal(entries(sel.order), store: store) { note(L("Nothing was put back: the history could not be written")) }
+        reload()
+        renewPreview()
+        afterChange()
+    }
 
     /// The apps that open the item (the system's default first), as Finder's Open With lists them.
     func openWithMenu(_ picked: [Entry]) -> NSMenu { makeOpenWithMenu(picked, store: store, target: self, action: #selector(openWith(_:))) }

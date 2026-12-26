@@ -7,6 +7,7 @@
 // already in place (motion.swift). Measurements of the approved mockup (round 3): 760 pt wide, at most 720, corner 22,
 // field row 58, rows 60.
 import AppKit
+import Quartz
 
 /// The width and the tallest the panel gets: Spotlight's own, measured on this Mac (its clipboard list, 2026-11-14:
 /// 640 pt wide, 545 pt at most with nine rows, then the list scrolls). 0.4 was 760 × 720, the round-3 mockup's size;
@@ -64,6 +65,16 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private var hiding = false
     /// The Space preview (preview.swift).
     lazy var preview: PreviewController = { let p = PreviewController(store: store); p.panel = self; return p }()
+    /// Quick Look over the panel (look.swift), for what is a file, a picture or a page; a text opens in `preview`.
+    lazy var look: Look = {
+        let l = Look(store: store)
+        l.picked = { [weak self] in self?.lookedAt ?? [] }
+        l.rect = { [weak self] id in self?.hiding == false ? self?.rowPictureRect(id) : nil }
+        return l
+    }()
+    /// Quick Look is open and is the panel's.
+    private(set) var looking = false
+    var previewing: Bool { preview.isOpen || looking }
     /// The row the open context menu belongs to (the share sheet comes out of it).
     var menuRow: Int?
     /// Where ⌘C writes: the general pasteboard; a private one in tests.
@@ -114,6 +125,9 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             w.delegate = self
             w.owner = self
             window = w
+        }
+        NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] n in
+            if n.object is QLPreviewPanel { self?.lookLostKeys() }
         }
         reload()
     }
@@ -362,7 +376,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// The selection changed: only the rows' colours, badges and the facts line change, in the same frame.
     func selectionChanged(scrollTo id: Int64? = nil) {
         noteShown = nil
-        defer { if preview.isOpen, let c = sel.cursor ?? sel.order.last, c != preview.entry?.id, let e = entry(c) { openPreview(e) } }
+        defer { followPreview() }
         for r in 0..<rows.count {
             if let c = view.table.view(atColumn: 0, row: r, makeIfNecessary: false) as? EntryCell, case .entry(let i) = rows[r] {
                 let (on, n) = rowLook(i)
@@ -375,8 +389,6 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             if !vis.contains(view.table.rect(ofRow: r)) { view.table.scrollRowToVisible(r) }
         }
         updateFacts()
-        // The file Space would show goes to the preview's warm Quick Look view now, so Space finds it drawn.
-        if !preview.isOpen, window?.isVisible == true, let c = sel.cursor ?? sel.order.last { preview.prepare(entry(c)) }
     }
 
     /// VoiceOver: the rows draw their selection themselves, so moving and picking were silent and Return pasted something
@@ -396,7 +408,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     /// The rows' selection is drawn in the accent colour only while the list has the keys; with the caret in the
     /// search it turns grey, as any Mac list does when another control has the focus: one look tells where the keys go.
-    var focused: Bool { forceFocus || (window?.isKeyWindow == true && !searching) }
+    var focused: Bool { forceFocus || ((window?.isKeyWindow == true || looking) && !searching) }
 
     /// Whether row i is drawn picked, and its number in the order of picking.
     func rowLook(_ i: Int) -> (Bool, Int?) {
@@ -653,7 +665,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// there too, as in Spotlight.
     func bindingKey(_ e: NSEvent) -> Bool {
         guard e.type == .keyDown else { return false }
-        if let k = NSApp.keyWindow, k !== window { return false }
+        guard hasKeys else { return false }
         if suggesting {
             guard e.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
             switch Int(e.keyCode) {
@@ -672,12 +684,15 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         case .copy: copySelection()
         case .delete: deleteSelection()
         case .preview:
-            guard preview.isOpen || !sel.isEmpty else { return false }
+            guard previewing || !sel.isEmpty else { return false }
             togglePreview()
         case .pick(let n, let plain): quickPick(n, plain: plain)
         }
         return true
     }
+
+    /// Keys are the panel's: none of its own windows with keys of their own (the text being edited) has them.
+    private var hasKeys: Bool { NSApp.keyWindow.map { $0 === window || looking && $0 is QLPreviewPanel } ?? true }
 
     // MARK: the kind filter
 
@@ -725,7 +740,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         // AppKit offers a key equivalent to every window of the app, the key one first: while the preview's text has
         // the keys, ⌘A and ⌘C belong to that text, never to the list behind it (a test machine run, 2026-11-14: ⌘A ⌘C
         // in the preview copied the whole history and hid the panel).
-        if let k = NSApp.keyWindow, k !== window { return false }
+        guard hasKeys else { return false }
         let key = shortcutKey(e)
         switch (key, mods) {
         case ("f", [.command]): focusSearch(); return true
@@ -832,6 +847,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         hiding = true
         let d = reduceMotion ? 0 : 0.085 * slow
         // Leaves with blur and fade and a slight growth, about 85 ms, as Spotlight does; an open preview fades with it.
+        closeLook()   // `hiding` is on: it fades with the panel instead of zooming into a row that leaves
         view.animateOut(duration: d)
         let pw = preview.isOpen ? preview.window : nil
         NSAnimationContext.runAnimationGroup({ c in
@@ -841,9 +857,11 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
             pw?.animator().alphaValue = 0
         }, completionHandler: {
             self.preview.dismiss()
-            self.preview.unprepare()
             guard self.hiding else { return }   // ⌥⌘C again while it was leaving: it stays (and pastes nothing)
             w.orderOut(nil)
+            // A click into Quick Look brings Copia to the front (macOS does it for any window of an app): the app that was there
+            // gets its place back, or the person would be left in an app with no window.
+            if NSApp.isActive, !NSApp.windows.contains(where: { $0 is BrowserWindow && $0.isVisible }) { self.pasteTarget?.activate(options: []) }
             w.alphaValue = 1
             self.view.resetMotion()
             self.hiding = false
@@ -856,6 +874,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
         // The preview's text took the keys (editing): stay. Anything else: hide, as a click outside.
         DispatchQueue.main.async {
             guard NSApp.keyWindow !== self.preview.window || self.preview.window == nil else { self.redrawSelection(); return }
+            if self.looking, NSApp.keyWindow is QLPreviewPanel { self.redrawSelection(); return }
             self.redrawSelection()
             if NSApp.keyWindow !== self.window { self.setDigits(false); self.hide() }
         }
@@ -863,8 +882,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     /// The rows' colours follow whether the panel has the keys.
     private func redrawSelection() {
-        let open = preview.isOpen
-        if !open { selectionChanged() } else {
+        if !previewing { selectionChanged() } else {
             for r in 0..<rows.count {
                 if let c = view.table.view(atColumn: 0, row: r, makeIfNecessary: false) as? EntryCell, case .entry(let i) = rows[r] {
                     c.update(selected: sel.contains(shown[i].id), badge: sel.badge(shown[i].id), focused: focused)
@@ -876,26 +894,165 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     // MARK: preview
 
     /// Space is the preview's while the list has the keys; in the search field it is a space.
-    var spaceOpensPreview: Bool { !searching && (preview.isOpen || !sel.isEmpty) }
+    var spaceOpensPreview: Bool { !searching && (previewing || !sel.isEmpty) }
 
     func togglePreview() {
-        if preview.isOpen { closePreview(); return }
+        if previewing { closePreview(); return }
         settlePicks()
         guard let c = sel.cursor ?? sel.order.last, let e = entry(c) else { return }
         openPreview(e)
     }
 
+    /// From a file to a text and back (the arrows) one closes into its row while the other grows out of its own.
     func openPreview(_ e: Entry) {
+        if Look.shows(e) {
+            if let old = preview.entry { preview.close(to: rowPictureRect(old.id)) }
+            openLook(e)
+            return
+        }
+        closeLook()
         let from = rowPictureRect(e.id) ?? NSRect(x: panelScreenRect.midX - 20, y: panelScreenRect.midY - 20, width: 40, height: 40)
         let vis = screen?.visibleFrame ?? panelScreenRect.insetBy(dx: -400, dy: -400)
         preview.open(e, from: from, panelRect: panelScreenRect, screen: vis)
     }
 
     func closePreview() {
+        if looking { closeLook(); return }
         guard let id = preview.entry?.id else { return }
         preview.close(to: rowPictureRect(id))
         window?.makeKey()
         window?.makeFirstResponder(searching || !query.isEmpty ? view.field : view)
+    }
+
+    /// The entry looked at was changed under the preview (Revert to Original): what is on the screen is it as it is now.
+    func renewPreview() {
+        if previewing, let c = sel.cursor ?? sel.order.last, let e = entry(c) { openPreview(e) }
+    }
+
+    /// An open preview shows what the cursor is on; Quick Look also follows files picked beside it.
+    private func followPreview() {
+        guard previewing, let c = sel.cursor ?? sel.order.last, let e = entry(c) else {
+            if looking { closeLook() }   // the last one was deleted under it
+            return
+        }
+        if looking ? lookSet(e).map(\.id) != lookedAt.map(\.id) : c != preview.entry?.id { openPreview(e) }
+    }
+
+    // MARK: Quick Look
+
+    /// What Quick Look holds: the picks it can show, in pick order, stepped through with ← →, as Finder does with several files.
+    private var lookedAt: [Entry] = []
+    private func lookSet(_ e: Entry) -> [Entry] {
+        let picks = sel.contains(e.id) ? entries(sel.order).filter(Look.shows) : []
+        return picks.isEmpty ? [e] : picks
+    }
+
+    private func openLook(_ e: Entry) {
+        guard let p = QLPreviewPanel.shared() else { return }
+        lookedAt = lookSet(e)
+        lookClicked = false
+        // Set before it opens: Quick Look takes its size from what it holds then.
+        look.take(p, at: e.id)
+        guard !looking else { return }
+        looking = true
+        // Before Quick Look sees them: it closes itself on Space and Esc without asking its delegate, and a second Esc pressed
+        // during its ~0.3 s of leaving was lost (test machine, 2026-12-26).
+        lookEvents = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] ev in
+            guard let self, ev.window is QLPreviewPanel else { return ev }
+            if ev.type == .leftMouseDown { self.lookClicked = true; return ev }
+            return self.lookKey(ev) ? nil : ev
+        }
+        // The keys without the app: Copia stays behind the app Return pastes into, as its own panel does, and comes over an app in
+        // full screen as the panel does.
+        p.styleMask.insert(.nonactivatingPanel)
+        p.collectionBehavior.insert(.fullScreenAuxiliary)
+        if !lookLeaving { orderLook(p) }
+    }
+
+    private func orderLook(_ p: QLPreviewPanel) {
+        traceLook("opening", p)
+        look.take(p)
+        p.makeKeyAndOrderFront(nil)
+        traceLook("ordered at \(p.currentPreviewItemIndex) of \(look.ids.count)", p)
+    }
+
+    private func closeLook() {
+        guard looking, QLPreviewPanel.sharedPreviewPanelExists(), let p = QLPreviewPanel.shared() else { return }
+        if !lookLeaving {   // else it was asked for while leaving and has not come yet: the wish alone goes
+            lookLeaving = true
+            p.orderOut(nil)
+            traceLook("closed", p)
+            // Were its word to fail, Space would do nothing from then on.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                if self?.lookLeaving == true, !p.isVisible { self?.lookEnded(p) }
+            }
+        }
+        lookClosed()
+    }
+
+    /// Closed by us, and Quick Look has not said yet that its motion ended (~0.3 s). Asked to open in that time it did nothing, so
+    /// a quick second Space was lost: it opens when it has gone.
+    private var lookLeaving = false
+
+    /// Quick Look says it is closed: after our own closing, or by its × or its Open With.
+    fileprivate func lookEnded(_ p: QLPreviewPanel) {
+        let ours = lookLeaving
+        lookLeaving = false
+        if ours && looking {
+            DispatchQueue.main.async { [weak self] in if self?.looking == true { self?.orderLook(p) } }
+        } else {
+            lookClosed()
+            look.leave(p)
+        }
+    }
+
+    /// The list has the keys again.
+    private func lookClosed() {
+        guard looking else { return }
+        looking = false
+        lookedAt = []
+        if let m = lookEvents { NSEvent.removeMonitor(m); lookEvents = nil }
+        guard !hiding, window?.isVisible == true else { return }
+        window?.makeKey()
+        redrawSelection()
+    }
+
+    /// The keys over Quick Look: ↑ ↓, the settable keys and ⌘F ⌘V ⌘Z ⌘R ⌘, are the list's; ← → step through the files.
+    private func lookKey(_ e: NSEvent) -> Bool {
+        guard looking, e.type == .keyDown, let p = QLPreviewPanel.shared() else { return false }
+        traceLook("key \(e.keyCode)", p)
+        let bare = e.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+        switch Int(e.keyCode) {
+        case 125, 126: return listKey(e)
+        // In full screen both are its own.
+        case 49, 53:
+            guard bare, !p.isInFullScreenMode else { return false }
+            closeLook()
+            return true
+        default: break
+        }
+        // Clicked into: ⌘C copies what is selected there, as over Finder; nothing selected copies nothing, and then it is the list's.
+        if lookClicked, keys.action(e) == .copy {
+            let had = NSPasteboard.general.changeCount
+            NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)   // no Edit menu here to send it
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                if let self, self.looking, NSPasteboard.general.changeCount == had { self.copySelection() }
+            }
+            return true
+        }
+        // The list's fixed ⌘ keys; ⌘A is left to what is looked at.
+        return bindingKey(e) || (e.modifierFlags.contains(.command) && ["f", "v", "z", "r", ","].contains(shortcutKey(e)) && keyEquivalent(e))
+    }
+    private var lookClicked = false
+    private var lookEvents: Any?
+
+    /// Another window took the keys from Quick Look: one of another app or a click outside, so all goes, as from the panel.
+    private func lookLostKeys() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.looking, let p = QLPreviewPanel.shared(), p.isVisible, !p.isInFullScreenMode, NSApp.keyWindow !== p, NSApp.keyWindow !== self.window else { return }
+            self.setDigits(false)
+            self.hide()
+        }
     }
 
     /// The search field has the keys (a caret in it).
@@ -906,6 +1063,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     /// ⌘F: into the search field, its text selected (Finder's ⌘F).
     func focusSearch() {
+        closeLook()   // it has the keys: typing did not reach the search behind it
         window?.makeFirstResponder(view.field)
         (window?.fieldEditor(false, for: view.field) as? NSTextView)?.selectAll(nil)
         selectionChanged()
@@ -916,7 +1074,7 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// and the list has the keys, as on opening; then the panel goes. What was found and picked stays picked, in the
     /// middle of the list among what was copied around it (escStep, selection.swift); other picks go with the search.
     func escape() {
-        if preview.isOpen { closePreview(); return }
+        if previewing { closePreview(); return }
         let had = !query.isEmpty || kindToken != nil
         guard case .clear(let kept) = escStep(filtered: had, searching: searching, picked: sel, shown: suggesting ? [] : shown.map(\.id),
                                               landed: landed) else { hide(); return }
@@ -1011,6 +1169,13 @@ final class PanelController: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 }
 
+/// COPIA_TRACE=1: what Quick Look does, on stderr (trials).
+private func traceLook(_ what: String, _ p: QLPreviewPanel?) {
+    guard traceEvents else { return }
+    let key = NSApp.keyWindow.map { String(describing: type(of: $0)) } ?? "nil"
+    FileHandle.standardError.write(Data(String(format: "%.3f look %@ visible=%d key=%@ active=%d\n", ProcessInfo.processInfo.systemUptime, what, p?.isVisible == true ? 1 : 0, key, NSApp.isActive ? 1 : 0).utf8))
+}
+
 // MARK: the window
 
 final class Panel: NSPanel {
@@ -1043,6 +1208,16 @@ final class Panel: NSPanel {
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { owner?.looking == true }
+    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        traceLook("begin", panel)
+        owner?.look.take(panel)
+    }
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        traceLook("end", panel)
+        owner?.lookEnded(panel)
+    }
 
     /// The frame exactly as computed: AppKit otherwise pulls a window under the menu bar, and with the shadow's room
     /// above it the panel's top place came out 56 pt lower than Spotlight's (measured in the agents' session, 0.5).
